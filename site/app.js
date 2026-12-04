@@ -430,7 +430,7 @@ function predictabilityCard(P, withButtons) {
       ${P.rows.map(r => `<tr><td>${esc(r.label)}${r.help ? ' ' + help(r.help) : ''}</td><td>${r.f(r.a5)}</td><td>${r.f(r.a10)}</td><td class="small">${r.disp}</td><td>${r.key === 'payout' ? '' : levelBadge(r.score)}${r.inIndex ? '' : (r.key === 'payout' ? '' : ' <span class="muted small">(no entra en el índice)</span>')}</td></tr>`).join('')}
     </tbody></table></div>
     ${withButtons ? `<p style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn ghost" data-avg="5">Rellenar la proyección con las medias de 5 años</button><button class="btn ghost" data-avg="10">Rellenar con las medias de 10 años</button></p>
-    <p class="small muted">Los botones solo cambian crecimiento de ventas, margen neto, variación de acciones, PER y payout. El índice usa crecimiento de ventas (30 %), ROIC (30 %), margen operativo (20 %) y margen neto (20 %).</p>` : ''}
+    <p class="small muted">Los botones solo cambian crecimiento de ventas, margen neto, variación de acciones, PER y payout. Por prudencia, el crecimiento de ventas se limita al 15 % anual y el PER de salida a 40, aunque la media sea mayor. El índice usa crecimiento de ventas (30 %), ROIC (30 %), margen operativo (20 %) y margen neto (20 %).</p>` : ''}
   </div>`;
 }
 
@@ -828,9 +828,16 @@ function tabProjection(el, M, R) {
     const cls = v => isNum(v) ? (v >= 0.1 ? 'good' : v < 0.05 ? 'bad' : '') : '';
     const maxBuy = isNum(p.target) && base.priceEnd + base.divs > 0 ? (base.priceEnd + base.divs) / Math.pow(1 + p.target / 100, p.years) : null;
     const lv = levelOf(P.score);
+    // Desglose de la rentabilidad: crecimiento del BPA × cambio de PER (+ dividendos). Así se ve de dónde sale el resultado.
+    const eps0 = L.eps, epsN = base.rows[base.rows.length - 1].eps;
+    const pe0 = isNum(eps0) && eps0 > 0 && p.price > 0 ? p.price / eps0 : null;
+    const epsG = isNum(eps0) && eps0 > 0 && epsN > 0 ? Math.pow(epsN / eps0, 1 / p.years) - 1 : null;
+    const peG = isNum(pe0) && p.pe > 0 ? Math.pow(p.pe / pe0, 1 / p.years) - 1 : null;
+    const divG = isNum(epsG) && isNum(peG) && isNum(base.cagr) ? base.cagr - ((1 + epsG) * (1 + peG) - 1) : null;
     out.innerHTML = `
     ${isNum(refNm) && refNm > 0.05 && (p.nm < refNm / 5 || p.nm > Math.max(refNm * 3, 0.8)) ? `<div class="note"><b>Revisa el margen neto:</b> has puesto un ${pct(p.nm)}, pero esta empresa gana hoy un ${pct(refNm)} de lo que vende. Un cambio así es muy raro y suele venir de un dato erróneo (por ejemplo, de una previsión mal copiada). Pulsa «Volver a los valores por defecto» o vuelve a pulsar «Usar el consenso en la proyección» en la pestaña de previsiones.</div>` : ''}
     ${p.g > 0.2 ? `<div class="note"><b>Crecimiento muy alto:</b> un ${pct(p.g)} de crecimiento de ventas cada año durante ${p.years} años multiplica las ventas por ${fmt(Math.pow(1 + p.g, p.years), 1)}. Muy pocas empresas lo consiguen; prueba también con un crecimiento menor.</div>` : ''}
+    ${isNum(pe0) && p.pe > pe0 * 1.5 ? `<div class="note"><b>El PER de salida es mucho más alto que el actual:</b> hoy la acción cotiza a un PER de ${mult(pe0)} y supones que acabará en ${mult(p.pe)}. Solo por eso el precio se multiplicaría por ${fmt(p.pe / pe0, 1)} aunque los beneficios no crecieran (un ${pct(peG)} al año de la rentabilidad). La mediana histórica viene de años en los que la empresa era más pequeña y crecía más; prueba con un PER de salida parecido al actual.</div>` : ''}
     ${lv === 'baja' ? '<div class="note"><b>Fiabilidad baja</b> (índice ' + fmt(P.score, 0) + '/100): esta empresa ha sido poco predecible y la rentabilidad calculada puede alejarse mucho de la real. Tómala solo como orientación.</div>' : lv === 'media' ? '<div class="note"><b>Fiabilidad media</b> (índice ' + fmt(P.score, 0) + '/100): usa supuestos prudentes y fíjate sobre todo en el escenario pesimista.</div>' : ''}
     <div class="result">
       <div class="box hl"><div class="muted small">Rentabilidad anual esperada (escenario base)</div><div class="v ${cls(base.cagr)}">${pct(base.cagr)}</div><div class="small muted">incluye dividendos (sin reinvertir)</div></div>
@@ -839,6 +846,7 @@ function tabProjection(el, M, R) {
       <div class="box"><div class="muted small">Precio máximo para ganar un ${fmt(p.target, 1)} % anual ${help('El precio al que tendrías que comprar hoy para obtener la rentabilidad que quieres, si se cumple el escenario base.')}</div><div class="v ${isNum(maxBuy) && isNum(p.price) ? (p.price <= maxBuy ? 'good' : 'bad') : ''}">${money(maxBuy, ccy)}</div><div class="small muted">${isNum(maxBuy) && isNum(p.price) ? (p.price <= maxBuy ? 'El precio actual está por debajo' : 'El precio actual está por encima') : ''}</div></div>
       <div class="box"><div class="muted small">BPA en ${p.years} años</div><div class="v">${money(base.rows[base.rows.length - 1].eps, ccy)}</div><div class="small muted">hoy ${money(L.eps, ccy)}</div></div>
     </div>
+    ${isNum(epsG) && isNum(peG) ? `<p class="small">De dónde sale la rentabilidad base: <b>${pct(epsG)}</b> al año por el crecimiento del BPA (de ${money(eps0, ccy)} a ${money(epsN, ccy)}), <b>${pct(peG)}</b> al año por el cambio de PER (de ${mult(pe0)} a ${mult(p.pe)}) y <b>${pct(divG)}</b> por dividendos. ${help('Rentabilidad ≈ (1 + crecimiento del BPA) × (1 + cambio del PER) − 1, más los dividendos. Si buena parte sale del cambio de PER, depende de que el mercado pague más que hoy por cada dólar de beneficio, y eso es lo más incierto.')}</p>` : ''}
     <h3>Escenarios</h3>
     <div class="tbl-wrap"><table><thead><tr><th>Escenario</th><th>Crec. ventas</th><th>Margen neto</th><th>PER salida</th><th>Precio objetivo</th><th>Rentab. anual</th></tr></thead><tbody>
       ${[['Pesimista', bear, { g: p.g * 0.5 - 0.01, nm: p.nm * 0.85, pe: p.pe * 0.75 }], ['Base', base, p], ['Optimista', bull, { g: p.g * 1.3 + 0.01, nm: p.nm * 1.1, pe: p.pe * 1.2 }]].map(([l, r, q]) =>
@@ -872,7 +880,9 @@ function tabProjection(el, M, R) {
       const v = r[k], inp = r.input && $('#' + r.input);
       if (!inp || !isNum(v)) return;
       // Límites prudentes: una media rara (p. ej., por una gran ampliación de capital) no debe romper la proyección.
-      const lim = { pg: [-0.2, 0.3], pnm: [-0.5, 0.8], psh: [-0.06, 0.06], ppe: [5, 60], ppo: [0, 1] }[r.input];
+      // Mismos topes que los valores por defecto: crecimiento de ventas máx. 15 % y PER de salida máx. 40, porque los
+      // crecimientos y PER de una etapa excepcional (p. ej., Nvidia 2016-2026: +46 % al año, PER mediano 51) casi nunca se repiten.
+      const lim = { pg: [-0.2, 0.15], pnm: [-0.5, 0.8], psh: [-0.06, 0.06], ppe: [5, 40], ppo: [0, 1] }[r.input];
       const vv = lim ? clamp(v, lim[0], lim[1]) : v;
       const x = r.f === pct ? vv * 100 : vv;
       inp.value = +x.toFixed(2);
