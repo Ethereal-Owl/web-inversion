@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import build_data as bd  # noqa: E402
+import technical as tech  # noqa: E402
 from test_extract import dur, inst  # noqa: E402
 
 out = Path(sys.argv[1])
@@ -65,6 +66,20 @@ def fake_company(seed, rev0, g, margin, ccy="USD"):
 companies = [("DEMO", "Empresa Ejemplo de Calidad (FICTICIA)", 1, 20e9, 0.08, 0.25),
              ("LENTA", "Industrial Lenta (FICTICIA)", 2, 50e9, 0.02, 0.08),
              ("EURO", "Europea en Euros (FICTICIA)", 3, 10e9, 0.05, 0.15)]
+
+
+def fake_daily(seed, n, drift, vol, start=100.0):
+    rnd = random.Random(seed)
+    c = [start]
+    for _ in range(n - 1):
+        c.append(c[-1] * (1 + drift + rnd.gauss(0, vol)))
+    d0 = dt.date.today() - dt.timedelta(days=int(n * 1.45))
+    days = [d for d in (d0 + dt.timedelta(days=i) for i in range(int(n * 1.6))) if d.weekday() < 5][:n]
+    return {"d": [x.isoformat() for x in days], "o": c, "h": [x * (1 + abs(rnd.gauss(0, vol / 2))) for x in c],
+            "l": [x * (1 - abs(rnd.gauss(0, vol / 2))) for x in c], "c": c, "v": [1] * n}
+
+
+DRIFT = {"DEMO": (0.004, 0.012), "LENTA": (-0.003, 0.012), "EURO": (0.0, 0.015)}
 index, screener = [], []
 for t, n, seed, r0, g, m in companies:
     ccy = "EUR" if t == "EURO" else "USD"
@@ -82,14 +97,30 @@ for t, n, seed, r0, g, m in companies:
                            {"d": ago(270), "n": "GOMEZ LUIS (FICTICIO)", "r": "Chief Financial Officer", "c": "A", "s": 20000, "p": None, "a": "A", "o": 413000, "i": 0, "pl": 0}],
                     "lastFiled": ago(10), "nTx": 4, "nPS": 2}
     fx = 1.08 if ccy == "EUR" else 1
+    tc = tech.tech_summary(fake_daily(seed, 252, *DRIFT[t], start=px["price"] * 0.8))
     doc = {"ticker": t, "name": n, "cik": seed, "exchange": "NYSE", "sector": "Sector ficticio", "country": "", "web": "",
-           **f, "price": px, "fxUSD": fx, "holders": holders, "insiders": insiders}
+           **f, "price": px, "tech": tc, "fxUSD": fx, "holders": holders, "insiders": insiders}
     (out / "c" / f"{t}.json").write_text(json.dumps(doc))
     index.append([t, n, "NYSE"])
-    screener.append({"t": t, "n": n, "s": "Sector ficticio", "c": ccy, "p": px["price"], **bd.summary_metrics(f, px, fx), "h": len(holders)})
+    screener.append({"t": t, "n": n, "s": "Sector ficticio", "c": ccy, "p": px["price"], **bd.summary_metrics(f, px, fx), "h": len(holders),
+                     "rsi": tc["rsi"], "adx": tc["adx"]})
 (out / "index.json").write_text(json.dumps(index))
 (out / "screener.json").write_text(json.dumps(screener))
 (out / "meta.json").write_text(json.dumps({"updated": "DEMO (datos ficticios)", "companies": 3, "withPrice": 3}))
+S = {k: fake_daily(10 + i, 504, dr, vo, st) for i, (k, dr, vo, st) in enumerate(
+    [("spx", 0.0006, 0.009, 6000), ("vix", 0, 0.05, 17), ("spy", 0.0006, 0.009, 600), ("tlt", 0, 0.008, 90), ("hyg", 0.0002, 0.004, 78), ("ief", 0, 0.004, 95)])}
+S["vix"]["c"] = [min(45, max(10, x)) for x in S["vix"]["c"]]
+fg = tech.own_fear_greed(S["spx"], S["vix"], S["spy"], S["tlt"], S["hyg"], S["ief"], breadth=58.3, strength=(120, 45))
+v, sp = S["vix"], S["spx"]
+market = {"updated": "DEMO (datos ficticios)", "universe": 2400,
+          "vix": {"date": v["d"][-1], "value": round(v["c"][-1], 2), "prev": round(v["c"][-2], 2), "ma50": round(tech.sma(v["c"], 50)[-1], 2),
+                  "hi1y": round(max(v["c"][-252:]), 2), "lo1y": round(min(v["c"][-252:]), 2), "history": [[d, round(c, 2)] for d, c in zip(v["d"][-260:], v["c"][-260:])]},
+          "spx": {"date": sp["d"][-1], "value": round(sp["c"][-1], 2), "prev": round(sp["c"][-2], 2), "ma200": round(tech.sma(sp["c"], 200)[-1], 2),
+                  "rsi": round(tech.rsi(sp["c"])[-1], 1), "history": [[d, round(c, 2)] for d, c in zip(sp["d"][-260:], sp["c"][-260:])]},
+          "fg": fg,
+          "cnn": {"score": 62.0, "rating": "greed", "date": v["d"][-1], "prev": 60.1, "w1": 55.4, "m1": 41.2, "y1": 70.3,
+                  "history": [[d, round(50 + 30 * math.sin(i / 25), 1)] for i, d in enumerate(v["d"][-260:])]}}
+(out / "market.json").write_text(json.dumps(market))
 
 q = lambda period, hs, sold=None: {"period": period, "filed": period[:8] + "14", "total": sum(h["value"] for h in hs), "holdings": hs, **({"soldOut": sold} if sold is not None else {})}
 h1 = [{"cusip": "X1", "name": "EMPRESA EJEMPLO", "cls": "COM", "value": 5e9, "shares": 2e7, "ticker": "DEMO", "weight": 0.5, "chg": "new"},

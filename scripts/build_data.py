@@ -5,7 +5,7 @@ Descarga y procesa los datos de la web:
   1. Lista de empresas con ticker (SEC).
   2. Fundamentales anuales + últimos 12 meses (SEC EDGAR XBRL "companyfacts", fichero masivo).
   3. Sector (SEC "submissions", fichero masivo).
-  4. Precios mensuales de 10 años (Yahoo Finance, alternativa Stooq).
+  4. Precios mensuales de 10 años (Yahoo Finance, alternativa Stooq) y diarios de 1 año para el RSI y el ADX.
   5. Carteras 13F de grandes inversores (SEC EDGAR).
 
 Salida en site/data/:
@@ -14,6 +14,7 @@ Salida en site/data/:
   screener.json              métricas clave de todas las empresas
   investors/index.json       lista de grandes inversores
   investors/{CIK}.json       carteras trimestrales y movimientos
+  market.json                panel de mercado: VIX, S&P 500 y miedo y codicia
   meta.json                  fecha de actualización
 
 Uso:
@@ -42,6 +43,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import insiders as ins  # noqa: E402
+import technical as tech  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "site" / "data"
@@ -733,6 +735,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--tickers", default="")
     ap.add_argument("--skip-prices", action="store_true")
+    ap.add_argument("--skip-technical", action="store_true", help="no descargar precios diarios (RSI, ADX, panel de mercado)")
     ap.add_argument("--skip-13f", action="store_true")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--skip-insiders", action="store_true")
@@ -799,22 +802,30 @@ def main():
 
     print("4/6 Precios")
     tick_list = [t for t in tickers if t["cik"] in fundamentals]
-    prices = {}
+    prices, techs = {}, {}
     if not args.skip_prices:
         done = [0]
 
         def job(t):
             p = get_prices(t["ticker"])
+            tc = None
+            if p and not args.skip_technical:
+                try:
+                    tc = tech.tech_summary(tech.yahoo_daily(t["ticker"], "1y"))
+                except Exception as e:
+                    print(f"  técnico {t['ticker']}: {e}", file=sys.stderr)
             done[0] += 1
             if done[0] % 500 == 0:
                 print(f"  {done[0]}/{len(tick_list)}")
-            return t["ticker"], p
+            return t["ticker"], p, tc
 
         with cf.ThreadPoolExecutor(args.workers) as ex:
-            for tk, p in ex.map(job, tick_list):
+            for tk, p, tc in ex.map(job, tick_list):
                 if p:
                     prices[tk] = p
-    print(f"  {len(prices)} con precio")
+                if tc:
+                    techs[tk] = tc
+    print(f"  {len(prices)} con precio, {len(techs)} con RSI/ADX")
     fx = {}
     if not args.skip_prices:
         for ccy in sorted({f["currency"] for f in fundamentals.values()}):
@@ -852,23 +863,36 @@ def main():
             zf.close()
 
     print("Escribiendo ficheros")
-    index, screener = [], []
+    index, screener, mcaps = [], [], {}
     for t in tick_list:
         f = fundamentals[t["cik"]]
         px = prices.get(t["ticker"])
         info = sic.get(t["cik"], {})
         doc = {"ticker": t["ticker"], "name": t["name"], "cik": t["cik"], "exchange": t["exchange"],
                "sector": info.get("sic", ""), "country": info.get("country", ""), "web": info.get("web", ""),
-               **f, "price": px, "fxUSD": fx.get(f["currency"]), "holders": sorted(holders.get(t["ticker"], []), key=lambda h: -h["value"]),
+               **f, "price": px, "tech": techs.get(t["ticker"]), "fxUSD": fx.get(f["currency"]), "holders": sorted(holders.get(t["ticker"], []), key=lambda h: -h["value"]),
                "insiders": insiders.get(t["cik"])}
         (OUT / "c" / f"{t['ticker']}.json").write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False,
                                                                  default=lambda o: None))
         index.append([t["ticker"], t["name"], t["exchange"]])
         m = summary_metrics(f, px, fx.get(f["currency"]))
+        mcaps[t["ticker"]] = m.get("mc")
+        tc = techs.get(t["ticker"]) or {}
         screener.append({"t": t["ticker"], "n": t["name"], "s": info.get("sic", ""), "c": f["currency"],
-                         "p": px.get("price") if px else None, **m, "h": len(holders.get(t["ticker"], []))})
+                         "p": px.get("price") if px else None, **m, "h": len(holders.get(t["ticker"], [])),
+                         "rsi": tc.get("rsi"), "adx": tc.get("adx")})
     (OUT / "index.json").write_text(json.dumps(index, separators=(",", ":")))
     (OUT / "screener.json").write_text(json.dumps(screener, separators=(",", ":")))
+    if not args.skip_prices and not args.skip_technical:
+        print("Panel de mercado (VIX, S&P 500, miedo y codicia)")
+        try:
+            mk = tech.build_market(techs, mcaps)
+            (OUT / "market.json").write_text(json.dumps(mk, separators=(",", ":"), allow_nan=False))
+            print("  VIX", (mk.get("vix") or {}).get("value"), "| S&P", (mk.get("spx") or {}).get("value"),
+                  "| propio", (mk.get("fg") or {}).get("score"), "| CNN", (mk.get("cnn") or {}).get("score"),
+                  "| acciones en amplitud", mk.get("universe"))
+        except Exception as e:
+            print(f"  error en el panel de mercado: {e}", file=sys.stderr)
     (OUT / "meta.json").write_text(json.dumps({"updated": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
                                                "companies": len(index), "withPrice": len(prices),
                                                "insiders": {**ins_meta, "companies": len(insiders)}}))

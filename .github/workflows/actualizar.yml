@@ -39,7 +39,7 @@ jobs:
           key: insiders-${{ github.run_id }}
           restore-keys: insiders-
       - name: Comprobar el procesado
-        run: python tests/test_extract.py && python tests/test_insiders.py
+        run: python tests/test_extract.py && python tests/test_insiders.py && python tests/test_technical.py
       - name: Descargar y procesar datos
         env:
           SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
@@ -70,6 +70,9 @@ jobs:
                     "| ttm bº", round((d["ttm"].get("netIncome") or 0) / 1e9, 1),
                     "| acciones", d.get("sharesOutstanding"), "| precio", (d.get("price") or {}).get("price"),
                     "| inversores", len(d.get("holders", [])))
+              tc = d.get("tech") or {}
+              print("   técnico:", tc.get("date"), "| cierre", tc.get("close"), "| RSI", tc.get("rsi"), tc.get("state"),
+                    "| ADX", tc.get("adx"), "+DI", tc.get("pdi"), "-DI", tc.get("mdi"))
               ins = d.get("insiders") or {}
               print("   directivos:", len(ins.get("owners", [])), "| operaciones 12m:", ins.get("nTx"),
                     "| compras/ventas:", ins.get("nPS"), "| último formulario:", ins.get("lastFiled"))
@@ -78,6 +81,15 @@ jobs:
               for t in ins.get("tx", [])[:3]:
                   print("    ", t["d"], t["c"], t["n"], round(t["s"]), "a", t["p"], "->", t["o"])
           print(open("site/data/meta.json").read())
+          mp = pathlib.Path("site/data/market.json")
+          if mp.exists():
+              mk = json.loads(mp.read_text())
+              for k in ("vix", "spx", "cnn"):
+                  x = mk.get(k) or {}
+                  print("MERCADO", k, {kk: vv for kk, vv in x.items() if kk != "history"}, "| historia", len(x.get("history") or []))
+              print("MERCADO propio", mk.get("fg"), "| universo", mk.get("universe"))
+          else:
+              print("MERCADO sin market.json")
           # Copia compacta de algunas empresas (gzip + base64) para poder probar la web con datos reales fuera de Actions.
           import base64, gzip
           for t in ["NVDA", "AAPL", "TSLA", "GOOGL", "AMZN", "KO", "MSFT"]:
