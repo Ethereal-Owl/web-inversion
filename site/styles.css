@@ -119,3 +119,10 @@ table.scr td:nth-child(2), table.scr th:nth-child(2) { text-align: left; }
 .corr-box { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; align-items: center; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: .7rem .9rem; }
 .corr-box label { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; }
 .corr-box select { margin-left: .3rem; }
+.chart-box.sm { height: 200px; }
+.mk .v { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+.fg-bar { position: relative; height: 10px; border-radius: 6px; margin: .5rem 0 .2rem;
+  background: linear-gradient(90deg, var(--bad) 0%, var(--warn) 35%, var(--muted) 50%, var(--good) 75%, var(--good) 100%); }
+.fg-bar span { position: absolute; top: -4px; width: 4px; height: 18px; border-radius: 2px; background: var(--text); transform: translateX(-2px); }
+.fg-scale { display: flex; justify-content: space-between; font-size: .7rem; margin-bottom: .3rem; }
+table.fgc td:last-child, table.fgc th:last-child { text-align: left; white-space: normal; min-width: 16rem; }

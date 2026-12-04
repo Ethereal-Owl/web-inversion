@@ -88,8 +88,34 @@ const DEF = {
   wacc: 'Tasa de descuento: la rentabilidad anual que exiges. Un 8-10 % es habitual para empresas grandes; más alta si el negocio es más arriesgado.',
   tg: 'Crecimiento a perpetuidad: lo que crecerá el flujo de caja para siempre a partir del año 10. No debería superar el crecimiento de la economía (2-3 %).',
   mos: 'Margen de seguridad: cuánto por debajo de su valor estimado cotiza la acción.',
-  ttm: 'Últimos 12 meses (TTM): suma de los cuatro últimos trimestres publicados.'
+  ttm: 'Últimos 12 meses (TTM): suma de los cuatro últimos trimestres publicados.',
+  rsi: 'RSI (índice de fuerza relativa, 14 sesiones): compara las subidas con las bajadas de las últimas 14 sesiones en una escala de 0 a 100. Por encima de 70 se considera sobrecomprada (ha subido muy deprisa) y por debajo de 30, sobrevendida (ha caído muy deprisa).',
+  adx: 'ADX (índice direccional medio, 14 sesiones): mide la fuerza de la tendencia, no su dirección. Por debajo de 20 no hay tendencia clara; por encima de 25 hay una tendencia fuerte. La dirección la dan +DI (compradores) y −DI (vendedores): si +DI está por encima, la tendencia es alcista.',
+  vix: 'VIX: volatilidad que el mercado de opciones espera para el S&P 500 en los próximos 30 días, en % anual. Por debajo de 15 indica calma; por encima de 30, miedo alto. Se le llama «índice del miedo».',
+  fg: 'Miedo y codicia: índice de 0 (miedo extremo) a 100 (codicia extrema) que resume el ánimo del mercado con varios indicadores (impulso, volatilidad, refugio en bonos, bonos basura, amplitud y máximos frente a mínimos). Muchos inversores lo leen al revés: el miedo extremo suele dar mejores precios.'
 };
+
+// ---------------------------------------------------------------- indicadores técnicos y de mercado
+function rsiBadge(v) {
+  if (!isNum(v)) return '';
+  return v > 70 ? '<span class="badge down">Sobrecomprada</span>' : v < 30 ? '<span class="badge up">Sobrevendida</span>' : '<span class="badge new">Neutral</span>';
+}
+function adxText(a, p, m) {
+  if (!isNum(a)) return '–';
+  const f = a < 20 ? 'Sin tendencia clara' : a < 25 ? 'Tendencia débil' : a < 40 ? 'Tendencia fuerte' : 'Tendencia muy fuerte';
+  return a < 20 || !isNum(p) || !isNum(m) ? f : f + (p >= m ? ' alcista' : ' bajista');
+}
+function vixLabel(v) {
+  if (!isNum(v)) return '';
+  return v < 15 ? '<span class="badge up">Calma</span>' : v < 20 ? '<span class="badge new">Normal</span>' : v < 30 ? '<span class="badge mid">Nerviosismo</span>' : '<span class="badge down">Miedo alto</span>';
+}
+const FG_ES = { 'extreme fear': 'Miedo extremo', fear: 'Miedo', neutral: 'Neutral', greed: 'Codicia', 'extreme greed': 'Codicia extrema' };
+function fgLabel(v) { return !isNum(v) ? '' : v < 25 ? 'Miedo extremo' : v < 45 ? 'Miedo' : v <= 55 ? 'Neutral' : v <= 75 ? 'Codicia' : 'Codicia extrema'; }
+function fgBar(v) {
+  if (!isNum(v)) return '';
+  return `<div class="fg-bar" role="img" aria-label="${fmt(v, 0)} de 100"><span style="left:${clamp(v, 0, 100)}%"></span></div><div class="fg-scale small muted"><span>Miedo extremo</span><span>Neutral</span><span>Codicia extrema</span></div>`;
+}
+
 
 // ---------------------------------------------------------------- router
 const routes = [
@@ -176,6 +202,7 @@ async function home() {
     <div class="chips">${popular.map(t => `<a class="chip" href="#/c/${t}">${t}</a>`).join('')}</div>
   </section>
   ${meta ? '' : `<div class="note">Todavía no hay datos descargados. Se generan automáticamente con el proceso de actualización diaria.</div>`}
+  <div id="market"></div>
   <div class="grid g3">
     <a class="card" href="#/screener"><h3>Buscador de acciones</h3><p class="muted">Filtra todas las empresas por ROCE, márgenes, PER, crecimiento o deuda.</p></a>
     <a class="card" href="#/inversores"><h3>Grandes inversores</h3><p class="muted">Carteras y movimientos trimestrales de Buffett, Ackman, Burry, Li Lu, Terry Smith y más.</p></a>
@@ -183,6 +210,53 @@ async function home() {
   </div>`;
   attachSearch($('#s2'), $('#sug2'));
   $('#s2').focus();
+  getJSON('market.json').then(marketPanel).catch(() => { /* aún sin panel de mercado */ });
+}
+
+function marketPanel(mk) {
+  const el = $('#market');
+  if (!el || !mk) return;
+  const v = mk.vix, s = mk.spx, fg = mk.fg, cnn = mk.cnn;
+  const chg = (a, b, d = 2) => isNum(a) && isNum(b) && b ? `<span class="${a >= b ? 'good' : 'bad'}">${a >= b ? '+' : ''}${fmt((a / b - 1) * 100, d)} %</span>` : '';
+  const main = cnn && isNum(cnn.score) ? cnn.score : fg && fg.score;
+  el.innerHTML = `
+  <div class="card">
+    <h2>El mercado hoy <span class="muted small">(cierre del ${esc((v && v.date) || (s && s.date) || '')})</span></h2>
+    <div class="grid g3 mk">
+      <div class="tile"><div class="k">VIX, el «índice del miedo»${help(DEF.vix)}</div>
+        <div class="v">${v ? fmt(v.value, 2) : '–'} ${v ? vixLabel(v.value) : ''}</div>
+        <div class="small muted">${v ? `${chg(v.value, v.prev)} hoy · media 50 sesiones ${fmt(v.ma50, 1)} · último año ${fmt(v.lo1y, 1)}–${fmt(v.hi1y, 1)}` : 'Sin datos'}</div></div>
+      <div class="tile"><div class="k">Miedo y codicia${help(DEF.fg)}</div>
+        <div class="v">${isNum(main) ? fmt(main, 0) : '–'} <span class="small">${esc(cnn && isNum(cnn.score) ? (FG_ES[cnn.rating] || fgLabel(cnn.score)) : fgLabel(main))}</span></div>
+        ${fgBar(main)}
+        <div class="small muted">${cnn && isNum(cnn.score)
+          ? `Índice de CNN${isNum(cnn.w1) ? ` · hace 1 semana ${fmt(cnn.w1, 0)} · hace 1 mes ${fmt(cnn.m1, 0)} · hace 1 año ${fmt(cnn.y1, 0)}` : ''}.${fg ? ` Nuestro cálculo propio: <b>${fmt(fg.score, 0)}</b> (${esc(fg.label)}).` : ''}`
+          : fg ? 'Cálculo propio inspirado en el índice de CNN (CNN no ofrece datos gratuitos). <a href="https://edition.cnn.com/markets/fear-and-greed" target="_blank" rel="noopener">Ver el de CNN</a>.' : 'Sin datos'}</div></div>
+      <div class="tile"><div class="k">S&P 500</div>
+        <div class="v">${s ? fmt(s.value, 0) : '–'}</div>
+        <div class="small muted">${s ? `${chg(s.value, s.prev)} hoy · ${isNum(s.ma200) ? `${s.value >= s.ma200 ? 'por encima' : 'por debajo'} de su media de 200 sesiones (${chg(s.value, s.ma200, 1)})` : ''} · RSI ${fmt(s.rsi, 0)} ${rsiBadge(s.rsi)}` : 'Sin datos'}</div></div>
+    </div>
+    <div class="grid g2" style="margin-top:.8rem">
+      <div><h3>VIX (1 año)</h3><div class="chart-box sm"><canvas id="chvix"></canvas></div></div>
+      <div><h3>${cnn && cnn.history && cnn.history.length ? 'Miedo y codicia de CNN (1 año)' : 'S&P 500 (1 año)'}</h3><div class="chart-box sm"><canvas id="chfg"></canvas></div></div>
+    </div>
+    ${fg ? `<details style="margin-top:.6rem"><summary>Cómo se calcula nuestro índice de miedo y codicia</summary>
+      <p class="small muted">Media de ${fg.components.length} indicadores, cada uno en una escala de 0 (miedo) a 100 (codicia). Los cuatro primeros se comparan con su propio último año, como hace CNN. No coincide exactamente con el de CNN, que además usa opciones put/call, pero suele ir en la misma dirección. <a href="#/guia">Más en la guía</a>.</p>
+      <div class="tbl-wrap"><table class="fgc"><thead><tr><th>Indicador</th><th>Nota (0-100)</th><th>Qué mide</th></tr></thead><tbody>
+      ${fg.components.map(c => `<tr><td>${esc(c.n)}</td><td>${fmt(c.score, 0)} <span class="small muted">${esc(fgLabel(c.score))}</span></td><td class="small">${esc(c.detail)}</td></tr>`).join('')}
+      </tbody></table></div></details>` : ''}
+  </div>`;
+  const C = COLORS();
+  if (v && v.history) chart($('#chvix'), { type: 'line', data: { labels: v.history.map(x => x[0]), datasets: [
+    { label: 'VIX', data: v.history.map(x => x[1]), borderColor: C[4], backgroundColor: C[4], pointRadius: 0, tension: .1 },
+    { label: 'Miedo alto (30)', data: v.history.map(() => 30), borderColor: css('--muted'), borderDash: [4, 4], pointRadius: 0, borderWidth: 1 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 6 } } } } });
+  if (cnn && cnn.history && cnn.history.length) chart($('#chfg'), { type: 'line', data: { labels: cnn.history.map(x => x[0]), datasets: [
+    { label: 'Miedo y codicia (CNN)', data: cnn.history.map(x => x[1]), borderColor: C[2], backgroundColor: C[2], pointRadius: 0, tension: .1 }] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100 }, x: { ticks: { maxTicksLimit: 6 } } } } });
+  else if (s && s.history) chart($('#chfg'), { type: 'line', data: { labels: s.history.map(x => x[0]), datasets: [
+    { label: 'S&P 500', data: s.history.map(x => x[1]), borderColor: C[0], backgroundColor: C[0], pointRadius: 0, tension: .1 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 6 } } } } });
 }
 
 // ---------------------------------------------------------------- modelo de empresa
@@ -443,7 +517,7 @@ async function company(ticker, tab) {
   const M = buildModel(d), R = yearRatios(M), LR = ltmRatios(M);
   const { L, ccy } = M;
   tab = tab || 'resumen';
-  const TABS = [['resumen', 'Resumen'], ['finanzas', 'Estados financieros'], ['metricas', 'Métricas'], ['valoracion', 'Valor intrínseco (DCF)'], ['proyeccion', 'Proyección y rentabilidad'], ['previsiones', 'Previsiones de analistas'], ['directivos', 'Directivos'], ['inversores', 'Grandes inversores']];
+  const TABS = [['resumen', 'Resumen'], ['finanzas', 'Estados financieros'], ['metricas', 'Métricas'], ['valoracion', 'Valor intrínseco (DCF)'], ['proyeccion', 'Proyección y rentabilidad'], ['previsiones', 'Previsiones de analistas'], ['directivos', 'Directivos'], ['tecnico', 'Técnico'], ['inversores', 'Grandes inversores']];
   const px = d.price;
   const chg1y = (() => { const h = (px && px.history) || []; if (h.length < 13) return null; return h[h.length - 1][1] / h[h.length - 13][1] - 1; })();
   const warn = [];
@@ -471,7 +545,7 @@ async function company(ticker, tab) {
   const renderTab = t => {
     destroyCharts();
     const el = $('#tab');
-    ({ resumen: tabSummary, finanzas: tabFinancials, metricas: tabMetrics, valoracion: tabDCF, proyeccion: tabProjection, previsiones: tabEstimates, directivos: tabInsiders, inversores: tabHolders }[t] || tabSummary)(el, M, R, LR);
+    ({ resumen: tabSummary, finanzas: tabFinancials, metricas: tabMetrics, valoracion: tabDCF, proyeccion: tabProjection, previsiones: tabEstimates, directivos: tabInsiders, tecnico: tabTechnical, inversores: tabHolders }[t] || tabSummary)(el, M, R, LR);
   };
   renderTab(tab);
 }
@@ -507,6 +581,7 @@ function tabSummary(el, M, R, LR) {
       ${tile('Crec. BPA 5 años', pct(epsC5) + '/año', 'epsg')}
       ${tile('Crec. FCF 5 años', pct(fcfC5) + '/año')}
       ${(() => { if (!d.insiders) return ''; const v = insiderVerdict(d.insiders); return `<a class="tile" href="#/c/${encodeURIComponent(d.ticker)}/directivos" style="color:inherit"><div class="k">Directivos (12 meses)${help('Compras y ventas en bolsa de directivos y consejeros. Detalle en la pestaña «Directivos».')}</div><div class="v"><span class="badge ${v.cls}">${esc(v.text)}</span></div></a>`; })()}
+      ${(() => { const T = d.tech; if (!T) return ''; const u = `#/c/${encodeURIComponent(d.ticker)}/tecnico`; return `<a class="tile" href="${u}" style="color:inherit"><div class="k">RSI (14 sesiones)${help(DEF.rsi)}</div><div class="v">${fmt(T.rsi, 0)} ${rsiBadge(T.rsi)}</div></a><a class="tile" href="${u}" style="color:inherit"><div class="k">ADX (14 sesiones)${help(DEF.adx)}</div><div class="v">${fmt(T.adx, 0)} <span class="small">${esc(adxText(T.adx, T.pdi, T.mdi))}</span></div></a>`; })()}
       ${(() => { const P = predictability(M, R); return `<div class="tile"><div class="k">Predecibilidad${help('Índice de 0 a 100 que mide lo constantes que han sido las ventas, los márgenes y el ROIC en los últimos 10 años. Detalle en la pestaña «Proyección y rentabilidad».')}</div><div class="v">${isNum(P.score) ? fmt(P.score, 0) : '–'} ${levelBadge(P.score)}</div></div>`; })()}
     </div>
   </div>
@@ -530,6 +605,42 @@ function tabSummary(el, M, R, LR) {
   const h = (d.price && d.price.history) || [];
   chart($('#ch4'), { type: 'line', data: { labels: h.map(x => x[0]), datasets: [{ label: 'Precio ($)', data: h.map(x => x[1]), borderColor: C[0], backgroundColor: C[0], pointRadius: 0, tension: .1, fill: false }] },
     options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 10 } } } } });
+}
+
+function tabTechnical(el, M) {
+  const T = M.d.tech;
+  if (!T) { el.innerHTML = '<div class="card"><p class="muted">No hay precios diarios para calcular los indicadores técnicos de esta acción.</p></div>'; return; }
+  const ccy = (M.d.price && M.d.price.currency) || 'USD';
+  const tile = (k, v, h, sub) => `<div class="tile"><div class="k">${k}${h ? help(h) : ''}</div><div class="v">${v}</div>${sub ? `<div class="small muted">${sub}</div>` : ''}</div>`;
+  const rsiTxt = T.rsi > 70 ? 'ha subido muy deprisa en las últimas semanas. No significa que vaya a caer, pero comprar ahora es comprar tras un fuerte impulso: si te interesa, puede convenir esperar a que se calme.'
+    : T.rsi < 30 ? 'ha caído muy deprisa en las últimas semanas. No significa que esté barata (eso lo dice el análisis fundamental), pero las ventas pueden estar exageradas: si el negocio sigue bien, puede ser buen momento para mirarla.'
+    : 'no está ni sobrecomprada ni sobrevendida: las subidas y bajadas recientes están equilibradas.';
+  el.innerHTML = `
+  <div class="card">
+    <h2>Análisis técnico <span class="muted small">(precios diarios hasta ${esc(T.date)})</span></h2>
+    <div class="tiles">
+      ${tile('RSI (14 sesiones)', `${fmt(T.rsi, 0)} ${rsiBadge(T.rsi)}`, DEF.rsi)}
+      ${tile('ADX (14 sesiones)', fmt(T.adx, 0), DEF.adx, esc(adxText(T.adx, T.pdi, T.mdi)))}
+      ${tile('+DI / −DI', `${fmt(T.pdi, 0)} / ${fmt(T.mdi, 0)}`, '+DI mide la fuerza de las subidas y −DI la de las bajadas. Si +DI está por encima, mandan los compradores.')}
+      ${tile('Media de 50 sesiones', money(T.sma50, ccy), 'Precio medio de las últimas 50 sesiones (unos 2,5 meses).', isNum(T.sma50) ? (T.close >= T.sma50 ? 'El precio está por encima' : 'El precio está por debajo') : '')}
+      ${tile('Media de 200 sesiones', money(T.sma200, ccy), 'Precio medio de las últimas 200 sesiones (unos 10 meses). Muchos la usan para distinguir tendencia alcista o bajista de fondo.', isNum(T.sma200) ? (T.close >= T.sma200 ? 'El precio está por encima' : 'El precio está por debajo') : '')}
+      ${tile('Rango de 52 semanas', `${fmt(T.lo52, 2)} – ${fmt(T.hi52, 2)}`, 'Precio de cierre mínimo y máximo del último año.', isNum(T.hi52) && T.hi52 ? `A ${pct(1 - T.close / T.hi52)} del máximo` : '')}
+    </div>
+    <p class="info"><b>En resumen:</b> con un RSI de ${fmt(T.rsi, 0)}, la acción ${rsiTxt} El ADX de ${fmt(T.adx, 0)} indica: ${esc(adxText(T.adx, T.pdi, T.mdi).toLowerCase())}. ${T.adx >= 25 && T.rsi > 70 ? 'Ojo: en tendencias fuertes el RSI puede quedarse por encima de 70 durante semanas.' : T.adx >= 25 && T.rsi < 30 ? 'Ojo: en tendencias bajistas fuertes el RSI puede quedarse por debajo de 30 durante semanas.' : ''}</p>
+    <p class="small muted">Los indicadores técnicos solo miran el precio, no el negocio. Sirven para elegir el momento de compra de una empresa que ya te gusta por sus fundamentales, no para decidir si es buena inversión. <a href="#/guia">Más en la guía</a>.</p>
+  </div>
+  <div class="grid g2">
+    <div class="card"><h3>Cotización (6 meses)</h3><div class="chart-box"><canvas id="cht1"></canvas></div></div>
+    <div class="card"><h3>RSI (14)</h3><div class="chart-box"><canvas id="cht2"></canvas></div></div>
+    <div class="card"><h3>ADX, +DI y −DI (14)</h3><div class="chart-box"><canvas id="cht3"></canvas></div></div>
+  </div>`;
+  const C = COLORS(), S = T.s, lab = S.d;
+  const ref = (v, l) => ({ label: l, data: lab.map(() => v), borderColor: css('--muted'), borderDash: [4, 4], pointRadius: 0, borderWidth: 1 });
+  const ln = (l, a, c) => ({ label: l, data: a, borderColor: c, backgroundColor: c, pointRadius: 0, tension: .1, spanGaps: true });
+  const opt = (y) => ({ plugins: { legend: { labels: { filter: i => !/^(70|30|25)/.test(i.text) } } }, scales: { x: { ticks: { maxTicksLimit: 6 } }, ...(y ? { y } : {}) } });
+  chart($('#cht1'), { type: 'line', data: { labels: lab, datasets: [ln('Precio', S.c, C[0])] }, options: { ...opt(), plugins: { legend: { display: false } } } });
+  chart($('#cht2'), { type: 'line', data: { labels: lab, datasets: [ln('RSI', S.rsi, C[3]), ref(70, '70 sobrecompra'), ref(30, '30 sobreventa')] }, options: opt({ min: 0, max: 100 }) });
+  chart($('#cht3'), { type: 'line', data: { labels: lab, datasets: [ln('ADX', S.adx, C[0]), ln('+DI', S.pdi, C[1]), ln('−DI', S.mdi, C[4]), ref(25, '25 tendencia fuerte')] }, options: opt({ min: 0 }) });
 }
 
 function tableHTML(M, rows, opts = {}) {
@@ -1507,13 +1618,15 @@ async function screener() {
   const saved = store.get('screener') || {};
   const COLS = [
     ['t', 'Ticker'], ['n', 'Empresa'], ['mc', 'Capitaliz.', v => big(v)], ['pe', 'PER', mult], ['pfcf', 'P/FCF', mult], ['evebit', 'EV/EBIT', mult],
-    ['om', 'Marg. oper.', pct], ['roce', 'ROCE', pct], ['roe', 'ROE', pct], ['g5', 'Crec. ventas 5a', pct], ['de', 'Deuda/Patr.', mult], ['dy', 'Rent. div.', pct], ['h', 'Inversores', v => v || '']
+    ['om', 'Marg. oper.', pct], ['roce', 'ROCE', pct], ['roe', 'ROE', pct], ['g5', 'Crec. ventas 5a', pct], ['de', 'Deuda/Patr.', mult], ['dy', 'Rent. div.', pct], ['h', 'Inversores', v => v || ''],
+    ['rsi', 'RSI', v => isNum(v) ? fmt(v, 0) + (v > 70 ? ' ▲' : v < 30 ? ' ▼' : '') : '–'], ['adx', 'ADX', v => isNum(v) ? fmt(v, 0) : '–']
   ];
   const FIL = [
     ['q', 'Nombre o ticker', 'text'], ['sector', 'Sector', 'sector'], ['mcMin', 'Capitalización mín. (mil M $)', 'number'],
     ['peMax', 'PER máx.', 'number'], ['pfcfMax', 'P/FCF máx.', 'number'], ['evebitMax', 'EV/EBIT máx.', 'number'],
     ['omMin', 'Margen operativo mín. (%)', 'number'], ['roceMin', 'ROCE mín. (%)', 'number'], ['roeMin', 'ROE mín. (%)', 'number'],
-    ['g5Min', 'Crec. ventas 5a mín. (%)', 'number'], ['deMax', 'Deuda/Patrimonio máx.', 'number'], ['dyMin', 'Rent. dividendo mín. (%)', 'number'], ['hMin', 'Nº grandes inversores mín.', 'number']
+    ['g5Min', 'Crec. ventas 5a mín. (%)', 'number'], ['deMax', 'Deuda/Patrimonio máx.', 'number'], ['dyMin', 'Rent. dividendo mín. (%)', 'number'], ['hMin', 'Nº grandes inversores mín.', 'number'],
+    ['rsiMin', 'RSI mín.', 'number'], ['rsiMax', 'RSI máx.', 'number'], ['adxMin', 'ADX mín.', 'number']
   ];
   let sort = saved.sort || ['mc', -1], page = 0;
   app.innerHTML = `<h1>Buscador de acciones</h1>
@@ -1522,7 +1635,7 @@ async function screener() {
     ? `<label>${l}<select data-f="${k}"><option value="">Todos</option>${sectors.map(s => `<option ${saved[k] === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`
     : `<label>${l}<input data-f="${k}" type="${t}" value="${esc(saved[k] ?? '')}" ${t === 'number' ? 'step="any"' : ''}></label>`).join('')}
     <div><button class="btn ghost" id="clr">Limpiar filtros</button></div></div>
-  <div class="small muted" style="margin-top:.6rem">Ideas: calidad a buen precio = ROCE mín. 15, margen operativo mín. 15, PER máx. 20. Ver qué tienen los grandes inversores = nº inversores mín. 3.</div></div>
+  <div class="small muted" style="margin-top:.6rem">Ideas: calidad a buen precio = ROCE mín. 15, margen operativo mín. 15, PER máx. 20. Ver qué tienen los grandes inversores = nº inversores mín. 3. Sobrevendidas = RSI máx. 30; sobrecompradas = RSI mín. 70.</div></div>
   <div class="card"><div id="cnt" class="small muted"></div><div class="tbl-wrap"><table class="scr"><thead><tr>${COLS.map(([k, l]) => `<th class="sortable" data-k="${k}">${l}</th>`).join('')}</tr></thead><tbody id="sb"></tbody></table></div>
   <div class="pager"><button class="btn ghost" id="prev">Anterior</button><span id="pg" class="small"></span><button class="btn ghost" id="next">Siguiente</button></div></div>`;
   const PER = 100;
@@ -1535,7 +1648,8 @@ async function screener() {
     const q = (F.q || '').toUpperCase();
     const lim = [['mc', num('mcMin') !== null ? num('mcMin') * 1e9 : null, 1], ['pe', num('peMax'), -1], ['pfcf', num('pfcfMax'), -1], ['evebit', num('evebitMax'), -1],
       ['om', num('omMin') !== null ? num('omMin') / 100 : null, 1], ['roce', num('roceMin') !== null ? num('roceMin') / 100 : null, 1], ['roe', num('roeMin') !== null ? num('roeMin') / 100 : null, 1],
-      ['g5', num('g5Min') !== null ? num('g5Min') / 100 : null, 1], ['de', num('deMax'), -1], ['dy', num('dyMin') !== null ? num('dyMin') / 100 : null, 1], ['h', num('hMin'), 1]].filter(x => x[1] !== null && !isNaN(x[1]));
+      ['g5', num('g5Min') !== null ? num('g5Min') / 100 : null, 1], ['de', num('deMax'), -1], ['dy', num('dyMin') !== null ? num('dyMin') / 100 : null, 1], ['h', num('hMin'), 1],
+      ['rsi', num('rsiMin'), 1], ['rsi', num('rsiMax'), -1], ['adx', num('adxMin'), 1]].filter(x => x[1] !== null && !isNaN(x[1]));
     filtered = rows.filter(r => {
       if (q && !(r.t.includes(q) || r.n.toUpperCase().includes(q))) return false;
       if (F.sector && r.s !== F.sector) return false;
@@ -1570,12 +1684,14 @@ function glossary() {
     ['Crecimiento', ['revg', 'epsg', 'shg']],
     ['Solidez financiera', ['de', 'ndebitda', 'cr', 'ic', 'payout']],
     ['Valoración', ['pe', 'pfcf', 'ps', 'pb', 'evebit', 'evebitda', 'fcfy', 'dy']],
-    ['Valor intrínseco', ['dcf', 'wacc', 'tg', 'mos', 'ttm']]
+    ['Valor intrínseco', ['dcf', 'wacc', 'tg', 'mos', 'ttm']],
+    ['Mercado y análisis técnico', ['vix', 'fg', 'rsi', 'adx']]
   ];
   app.innerHTML = `<h1>Glosario</h1><div class="grid g2">${groups.map(([g, ks]) => `<div class="card"><h2>${g}</h2><dl class="gloss">${ks.map(k => { const [t, ...rest] = DEF[k].split(':'); return `<dt>${esc(t)}</dt><dd>${esc(rest.join(':').trim())}</dd>`; }).join('')}</dl></div>`).join('')}</div>
   <div class="card"><h2>De dónde salen los datos</h2>
   <p><b>Estados financieros:</b> de los informes anuales y trimestrales (10-K, 10-Q, 20-F, 40-F) que las empresas presentan a la SEC de EE. UU. en formato XBRL. Cubre las empresas cotizadas en EE. UU., incluidas muchas extranjeras que cotizan allí (ADR). No cubre empresas que solo cotizan en Europa u otros mercados.</p>
-  <p><b>Precios:</b> Yahoo Finance, actualizados una vez al día.</p>
+  <p><b>Precios:</b> Yahoo Finance, actualizados una vez al día. El RSI y el ADX se calculan aquí con los precios diarios del último año (método original de Wilder, el mismo de TradingView o Investing).</p>
+  <p><b>VIX y S&P 500:</b> Yahoo Finance. <b>Miedo y codicia:</b> cálculo propio inspirado en el índice de CNN (CNN no ofrece una API gratuita); si la web de CNN responde, se muestra también su valor para comparar.</p>
   <p><b>Grandes inversores:</b> formularios 13F de la SEC, que los gestores con más de 100 millones de dólares deben presentar cada trimestre.</p>
   <p><b>Directivos:</b> formularios 3, 4 y 5 de la SEC, que directivos, consejeros y accionistas con más del 10 % deben presentar en 2 días hábiles cada vez que compran o venden. Se usan los conjuntos de datos trimestrales de la SEC y, para las semanas más recientes, cada formulario 4. Solo empresas de EE. UU.</p>
   <p><b>Proyecciones:</b> cálculos propios a partir de los históricos.</p>
@@ -1675,6 +1791,30 @@ function guide() {
   <li><b>Resultado</b>: el BPA pasa de 5 $ a unos 6,7 $ en 5 años (6 % anual). 6,7 × 20 = 134 $, más unos 12 $ de dividendos cobrados por el camino si reparte el 40 % del beneficio: en total unos 146 $ por cada 100 $ invertidos, cerca de un <b>8 % anual</b>.</li>
   <li><b>Decisión</b>: si mi objetivo es un 10 %, el «precio máximo» me dirá unos 91 $. Hoy está por encima: la pongo en mi lista de seguimiento y espero a que baje.</li>
   <li><b>Contraste con el DCF</b>: si el DCF inverso dice que el precio descuenta un 6 % de crecimiento y la empresa ha crecido un 7-9 %, el precio es razonable pero no una ganga. Coincide con la conclusión anterior.</li></ol></div>
+
+  <div class="card"><h2>Termómetros del mercado y del momento de compra</h2>
+  <p>Todo lo anterior sirve para saber <b>qué</b> comprar y <b>a qué precio</b>. Estos indicadores no dicen nada del negocio: solo miden el ánimo del mercado y el impulso del precio. Úsalos como mucho para afinar <b>cuándo</b> comprar algo que ya has decidido que te gusta.</p>
+  <h3>VIX (página de inicio)</h3>
+  <p>Es la volatilidad que esperan los compradores de opciones sobre el S&P 500 para los próximos 30 días. Un VIX de 20 significa que el mercado espera movimientos de en torno a un 20 % anual (≈ 5,8 % en un mes). Por debajo de 15 hay calma; entre 20 y 30, nerviosismo; por encima de 30, miedo (en marzo de 2020 llegó a 82). Cuando el VIX está muy alto suele haber rebajas, porque se vende por miedo y no por los datos de las empresas.</p>
+  <h3>Miedo y codicia (página de inicio)</h3>
+  <p>Resume el ánimo del mercado de 0 (miedo extremo) a 100 (codicia extrema). El más conocido es el de CNN, pero <b>CNN no ofrece sus datos de forma gratuita y oficial</b>. Por eso la web calcula <b>su propio índice</b> con la misma idea y lo dice siempre. Media de seis indicadores, cada uno en una escala de 0 a 100:</p>
+  <ol><li><b>Impulso</b>: distancia del S&P 500 a su media de 125 sesiones.</li>
+  <li><b>Volatilidad</b>: VIX frente a su media de 50 sesiones (VIX alto = miedo).</li>
+  <li><b>Demanda de refugio</b>: rentabilidad de las acciones frente a la de los bonos del Tesoro en 20 sesiones.</li>
+  <li><b>Bonos basura</b>: rentabilidad de los bonos de alto riesgo frente a los del Tesoro en 20 sesiones.</li>
+  <li><b>Amplitud</b>: porcentaje de acciones de la web por encima de su media de 50 sesiones.</li>
+  <li><b>Máximos frente a mínimos</b>: acciones en máximos de 52 semanas frente a las que están en mínimos.</li></ol>
+  <p>Los cuatro primeros se comparan con su propio último año: una nota de 80 en impulso quiere decir que el S&P 500 está más lejos de su media que el 80 % de los días del último año. Si la web de CNN responde cuando se actualizan los datos, se muestra también su índice y la gráfica de su último año. Las dos cifras no coinciden exactamente (CNN usa además opciones put/call), pero suelen ir en la misma dirección. Warren Buffett lo resume en «sé temeroso cuando otros son codiciosos y codicioso cuando otros tienen miedo».</p>
+  <h3>RSI: ¿sobrecomprada o sobrevendida? (pestaña «Análisis técnico» de cada acción)</h3>
+  <p>El RSI de 14 sesiones compara la media de las subidas con la media de las bajadas de las últimas 14 sesiones: RSI = 100 − 100 / (1 + subida media / bajada media). Va de 0 a 100.</p>
+  <ul><li><b>Más de 70: sobrecomprada.</b> Ha subido muy deprisa. A menudo hace una pausa o retrocede, pero no siempre.</li>
+  <li><b>Menos de 30: sobrevendida.</b> Ha caído muy deprisa. A veces es una oportunidad; otras, el mercado ha visto un problema real.</li>
+  <li><b>Entre 30 y 70: neutral.</b></li></ul>
+  <p><b>Ejemplo:</b> si una acción ha subido 10 de las últimas 14 sesiones con subidas de 2 $ de media y ha bajado 4 con caídas de 1 $, la subida media es 20/14 = 1,43 y la bajada media 4/14 = 0,29. RSI = 100 − 100 / (1 + 4,9) ≈ 83: sobrecomprada.</p>
+  <h3>ADX: ¿hay tendencia?</h3>
+  <p>El ADX de 14 sesiones mide la <b>fuerza</b> de la tendencia, sea al alza o a la baja. Por debajo de 20 el precio va de lado; entre 20 y 25 la tendencia es débil; por encima de 25, fuerte; por encima de 40, muy fuerte. La <b>dirección</b> la dan +DI (fuerza de las subidas) y −DI (fuerza de las bajadas): si +DI está por encima de −DI, la tendencia es alcista.</p>
+  <p><b>Cómo se combinan:</b> con ADX alto, el RSI puede quedarse en sobrecompra (o sobreventa) durante semanas, así que la señal pierde valor. Con ADX bajo, los extremos del RSI suelen corregirse antes. Una idea razonable para un inversor a largo plazo: si una empresa de calidad está a buen precio según la proyección y el DCF, y además el RSI está por debajo de 30, puede ser buen momento para empezar a comprar.</p>
+  <p class="small muted">Los indicadores se calculan con los precios diarios del último año (Yahoo Finance) con el método original de Wilder, el mismo que usan TradingView o Investing, así que deberían coincidir con lo que ves allí salvo por el día de cierre. En el <a href="#/screener">buscador</a> puedes filtrar por RSI y ADX.</p></div>
 
   <div class="card"><h2>Errores típicos</h2>
   <ul><li>Usar el crecimiento de los mejores años como si fuera a repetirse siempre.</li>

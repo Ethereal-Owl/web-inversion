@@ -1,0 +1,36 @@
+name: Probar cambios (sin publicar)
+
+# Se ejecuta en cada pull request: pasa las pruebas y comprueba que las fuentes de precios diarios,
+# VIX y miedo y codicia responden desde GitHub. No publica nada en la web.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests==2.32.3
+      - name: Pruebas
+        run: python tests/test_extract.py && python tests/test_insiders.py && python tests/test_technical.py
+      - name: Fuentes de mercado e indicadores técnicos
+        run: |
+          cd scripts && python - <<'PY'
+          import json, technical as T
+          for t in ["AAPL", "NVDA", "KO", "BRK.B"]:
+              s = T.tech_summary(T.yahoo_daily(t, "1y"))
+              print(t, {k: v for k, v in (s or {}).items() if k != "s"} if s else "SIN DATOS DIARIOS")
+          mk = T.build_market()
+          for k in ("vix", "spx", "cnn"):
+              x = mk.get(k) or {}
+              print("MERCADO", k, {kk: vv for kk, vv in x.items() if kk != "history"}, "| historia", len(x.get("history") or []))
+          print("MERCADO propio", json.dumps(mk.get("fg"), ensure_ascii=False))
+          PY
