@@ -116,3 +116,6 @@ dl.gloss dd { margin: .2rem 0 0; color: var(--muted); }
   main { padding: .75rem; } h1 { font-size: 1.3rem; } .co-head .price { font-size: 1.4rem; }
 }
 table.scr td:nth-child(2), table.scr th:nth-child(2) { text-align: left; }
+.corr-box { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; align-items: center; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: .7rem .9rem; }
+.corr-box label { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; }
+.corr-box select { margin-left: .3rem; }

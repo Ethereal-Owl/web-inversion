@@ -32,6 +32,8 @@ El consenso **no** se descarga en GitHub Actions ni se publica en la web: cada u
 
 Ninguno de los dos da previsiones de flujo de caja libre.
 
+Por defecto la pestaña muestra el **consenso corregido por optimismo**: recorta el BPA y el beneficio neto según el tiempo que falta para el cierre de cada ejercicio (−10 % a 1 año, −18 % a 2, −22 % a 3, −23 % a 4 y −24 % a 5, interpolando), según los estudios de McKinsey sobre el S&P 500 con datos I/B/E/S. El usuario puede elegir el consenso sin tocar o una intensidad suave/fuerte (se guarda en `localStorage`, clave `est:corr`).
+
 ## Ajustes opcionales (Settings → Secrets and variables → Actions)
 
 - Variable `SEC_USER_AGENT`: la SEC pide identificarse, p. ej. `MiNombre miemail@dominio.com`.
