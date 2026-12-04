@@ -994,6 +994,21 @@ const yearConsensus = y => {
   return { rev: r, eps: p, score: w ? sum(parts.map(([s, k]) => s * k)) / w : null };
 };
 
+// Corrección del optimismo de los analistas. Estudios sobre el S&P 500 (McKinsey 2001 con datos I/B/E/S 1985-2000;
+// McKinsey 2010, 25 años): el BPA previsto supera al real en ~10 % a 1 año, ~18 % a 2 años y ~22 % a 3 años; a 5 años
+// preveían un 10-12 % de crecimiento anual frente a ~6 % real (≈ −21 % a 5 años). Años 4-5: −23 % y −24 %, algo más prudente que ese −21 %.
+// Se interpola según el tiempo que falta hasta el cierre de cada ejercicio (cuanto más cerca, menos error).
+const EST_CORR = 'est:corr';
+const CORR_PTS = [[0, 0], [1, 0.10], [2, 0.18], [3, 0.22], [4, 0.23], [5, 0.24]];
+const CORR_LEVELS = { 0.5: 'Suave (la mitad)', 1: 'Estándar (estudios)', 1.5: 'Fuerte (×1,5)' };
+const corrSettings = () => { const c = store.get(EST_CORR) || {}; return { on: c.on !== false, k: CORR_LEVELS[c.k] ? +c.k : 1 }; };
+function corrFor(years, k) {
+  const t = clamp(years, 0, 5);
+  let i = 1; while (i < CORR_PTS.length - 1 && CORR_PTS[i][0] < t) i++;
+  const [ta, ha] = CORR_PTS[i - 1], [tb, hb] = CORR_PTS[i];
+  return clamp((ha + (hb - ha) * (t - ta) / (tb - ta)) * k, 0, 0.6);
+}
+
 function estKeyForm(K) {
   return `<p>Para ver el consenso necesitas una <b>clave gratuita</b> de un proveedor de datos. Solo hay que hacerlo una vez:</p>
   <ol>
@@ -1086,6 +1101,23 @@ function renderEstimates(out, M, R, data, refresh) {
     }
   });
   const epsOff = mism.filter(c => 'epsBad' in c), niOff = mism.filter(c => 'niBad' in c);
+  // Corrección del optimismo: recorta BPA y beneficio neto (media, mínimo y máximo) según lo lejos que esté cada ejercicio.
+  // Solo a cifras positivas: en empresas con pérdidas el estudio no dice cuánto. Las ventas no se tocan.
+  const CS = corrSettings(), now = Date.now();
+  C.forEach(c => {
+    c.epsRaw = c.eps.avg; c.niRaw = c.ni.avg; c.nmRaw = c.nm; c.epsGRaw = c.epsG;
+    c.h = corrFor((new Date(c.date) - now) / (365.25 * 864e5), CS.k);
+    if (!CS.on || !c.h) return;
+    const cut = v => isNum(v) && v > 0 ? v * (1 - c.h) : v;
+    const cutTrio = e => Object.assign({}, e, { avg: cut(e.avg), low: cut(e.low), high: cut(e.high) });
+    c.eps = cutTrio(c.eps); c.ni = cutTrio(c.ni);
+    c.nm = div(c.ni.avg, c.revenue.avg) ?? c.nm;
+    if (isNum(c.epsCalc)) c.epsCalc = cut(c.epsCalc);
+    c.epsG = sameUnits ? gOf(lastEps, c.eps.avg, c.t) : null;
+  });
+  const corrOn = CS.on && C.some(c => c.h > 0 && isNum(c.epsRaw) && c.epsRaw > 0);
+  const cutTxt = h => h < 0.005 ? '0 %' : '−' + fmt(h * 100, 0) + ' %';
+  const epsLbl = corrOn ? 'BPA corregido' : 'BPA';
   const consEpsG = (() => { const z = [...near].reverse().find(c => isNum(c.epsG)); return z ? z.epsG : null; })();
   // Crecimiento equivalente para la proyección: ventas de los años con consenso fiable y, después, un crecimiento que se frena
   // (la mitad del último año previsto, como mucho un 10 %). Se mide desde los últimos 12 meses, que es donde arranca la proyección.
@@ -1145,11 +1177,11 @@ function renderEstimates(out, M, R, data, refresh) {
   };
   const cmpRows = [
     ['Crecimiento anual de ventas', row('g').a5, row('g').a10, consG, 3, 'Consenso = crecimiento anual compuesto desde el último ejercicio publicado hasta el último año previsto (máx. 3).'],
-    ['Crecimiento anual del BPA', histEpsG.a5, histEpsG.a10, consEpsG, 5, 'Ojo: los analistas suelen estimar el BPA «ajustado» (sin partidas extraordinarias), que suele ser algo mayor que el BPA oficial de los informes.'],
+    [corrOn ? 'Crecimiento anual del BPA (corregido)' : 'Crecimiento anual del BPA', histEpsG.a5, histEpsG.a10, consEpsG, 5, 'Ojo: los analistas suelen estimar el BPA «ajustado» (sin partidas extraordinarias), que suele ser algo mayor que el BPA oficial de los informes.'],
     ...(full ? [
       ['Margen EBITDA', ebitdamHist.a5, ebitdamHist.a10, avgOf('ebitdam'), 3, DEF.ebitdam],
       ['Margen operativo (EBIT)', row('om').a5, row('om').a10, avgOf('om'), 3, DEF.om],
-      ['Margen neto', row('nm').a5, row('nm').a10, avgOf('nm'), 3, DEF.nm + ' Los analistas suelen usar el beneficio ajustado.']
+      [corrOn ? 'Margen neto (corregido)' : 'Margen neto', row('nm').a5, row('nm').a10, avgOf('nm'), 3, DEF.nm + ' Los analistas suelen usar el beneficio ajustado.']
     ] : [])
   ];
   const consScore = first.agr.score;
@@ -1175,7 +1207,16 @@ function renderEstimates(out, M, R, data, refresh) {
 
   out.innerHTML = `
   <div class="card">
-    <div class="result" style="margin-top:0">
+    <div class="corr-box">
+      <div><b>¿Qué consenso usar?</b> ${help('Los analistas suelen ser optimistas: en el S&P 500 el BPA que preveían superó al real en un 10 % a 1 año, un 18 % a 2 años y un 22 % a 3 años (McKinsey, datos I/B/E/S). El consenso corregido recorta el BPA y el beneficio neto en esa proporción según lo lejos que esté cada ejercicio. Las ventas no se tocan. Explicado en la Guía.')}</div>
+      <label><input type="radio" name="ecorr" value="on" ${CS.on ? 'checked' : ''}> Corregido por el optimismo de los analistas</label>
+      <label><input type="radio" name="ecorr" value="off" ${CS.on ? '' : 'checked'}> Sin tocar (tal cual lo publican)</label>
+      <label class="small">Intensidad <select id="ecorrk" ${CS.on ? '' : 'disabled'}>${Object.entries(CORR_LEVELS).map(([v, l]) => `<option value="${v}" ${+v === CS.k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="small muted" style="flex-basis:100%">${CS.on
+        ? `Recorte aplicado al BPA y al beneficio neto: ${C.map(c => esc(c.date.slice(0, 4)) + ' ' + cutTxt(c.h)).join(' · ')}. Todo lo de abajo (comparación, PER, gráficos y el botón de la proyección) usa el consenso corregido; en la tabla verás también el original. Ojo: justo después de una recesión los analistas suelen quedarse <b>cortos</b>, no largos; en ese caso usa «Sin tocar».`
+        : 'Se muestra el consenso tal cual lo publican los analistas. Recuerda que, de media, ha resultado demasiado optimista.'}</div>
+    </div>
+    <div class="result">
       <div class="box hl"><div class="muted small">Acuerdo entre analistas (${esc(fy(first))}) ${help('Nota de 0 a 100 según la dispersión de las estimaciones: (máximo − mínimo) / media, de las ventas (40 %) y del BPA (60 %). Si hay menos de 4 analistas no puede pasar de «media». Cuanto más de acuerdo están, más fiable suele ser la media.')}</div><div class="v">${isNum(consScore) ? fmt(consScore, 0) + ' <span class="small muted">/ 100</span>' : '–'}</div><div>${levelBadge(consScore)}</div></div>
       <div class="box"><div class="muted small">Predecibilidad histórica ${help('El índice de la pestaña «Proyección y rentabilidad»: lo constantes que han sido ventas, márgenes y ROIC en 10 años.')}</div><div class="v">${isNum(P.score) ? fmt(P.score, 0) + ' <span class="small muted">/ 100</span>' : '–'}</div><div>${levelBadge(P.score)}</div></div>
       <div class="box" style="grid-column: span 2"><div class="small"><b>Cómo leerlo:</b> ${reading}</div></div>
@@ -1192,7 +1233,7 @@ function renderEstimates(out, M, R, data, refresh) {
     </tbody></table></div>
     <p class="small muted">Márgenes del consenso: media de los próximos ${near.length} ejercicios. «En línea» = menos de 3 puntos de diferencia (5 en el BPA).</p>
     <p style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn ghost" id="euse" ${projG ? '' : 'disabled'}>Usar el consenso en la proyección</button></p>
-    ${projG ? `<p class="small muted">El botón pone en la pestaña «Proyección y rentabilidad» un crecimiento de ventas del <b>${pct(projG.g)}</b> anual durante ${projYears} años${projNm !== null ? ` y un margen neto del <b>${pct(projNm)}</b>${projAnchor ? ` (el que lleva al BPA que esperan los analistas para ${esc(projAnchor.c.date.slice(0, 4))}: ${E(projAnchor.c.eps.avg)})` : ' (el de los analistas)'}` : ''}. Ese ${pct(projG.g)} sale de las ventas que esperan los analistas hasta ${esc(projG.until)} y, a partir de ahí, de suponer que el crecimiento se frena (${pct(projG.tail)} al año). No se usa el crecimiento de los primeros años para todo el periodo, porque los crecimientos muy altos casi nunca duran. El resto de supuestos (PER, acciones, payout) se quedan como estén.${isNum(projEps) ? ` Con estos supuestos y el número de acciones de hoy, el BPA dentro de ${projYears} años saldría en torno a <b>${E(projEps)}</b>.` : ''}</p>` : ''}
+    ${projG ? `<p class="small muted">El botón pone en la pestaña «Proyección y rentabilidad» un crecimiento de ventas del <b>${pct(projG.g)}</b> anual durante ${projYears} años${projNm !== null ? ` y un margen neto del <b>${pct(projNm)}</b>${projAnchor ? ` (el que lleva al BPA ${corrOn ? 'corregido' : 'que esperan los analistas'} para ${esc(projAnchor.c.date.slice(0, 4))}: ${E(projAnchor.c.eps.avg)}${corrOn && isNum(projAnchor.c.epsRaw) ? `; sin tocar sería ${E(projAnchor.c.epsRaw)}` : ''})` : (corrOn ? ' (el de los analistas, corregido)' : ' (el de los analistas)')}` : ''}. Ese ${pct(projG.g)} sale de las ventas que esperan los analistas hasta ${esc(projG.until)} y, a partir de ahí, de suponer que el crecimiento se frena (${pct(projG.tail)} al año). No se usa el crecimiento de los primeros años para todo el periodo, porque los crecimientos muy altos casi nunca duran. El resto de supuestos (PER, acciones, payout) se quedan como estén.${isNum(projEps) ? ` Con estos supuestos y el número de acciones de hoy, el BPA dentro de ${projYears} años saldría en torno a <b>${E(projEps)}</b>.` : ''}</p>` : ''}
   </div>
   <div class="card">
     <h2>Estimaciones año a año</h2>
@@ -1203,19 +1244,21 @@ function renderEstimates(out, M, R, data, refresh) {
       ${full ? `<tr><td>EBITDA</td><td>${B(Y.ebitda[n - 1])}</td>${C.map(c => `<td>${B(c.ebitda.avg)}</td>`).join('')}</tr>
       <tr><td>Margen EBITDA</td><td>${pct(R.ebitdam[n - 1])}</td>${C.map(c => `<td>${pct(c.ebitdam)}</td>`).join('')}</tr>
       <tr><td>Margen operativo (EBIT)</td><td>${pct(R.om[n - 1])}</td>${C.map(c => `<td>${pct(c.om)}</td>`).join('')}</tr>
-      <tr><td>Beneficio neto</td><td>${B(Y.ni[n - 1])}</td>${C.map(c => `<td>${B(c.ni.avg)}</td>`).join('')}</tr>
-      <tr><td>Margen neto</td><td>${pct(R.nm[n - 1])}</td>${C.map(c => `<td>${pct(c.nm)}</td>`).join('')}</tr>` : ''}
-      <tr><td>BPA</td><td>${E(lastEps)}</td>${C.map(c => `<td>${E(c.eps.avg)}</td>`).join('')}</tr>
+      <tr><td>Beneficio neto${corrOn ? ' (corregido)' : ''}</td><td>${B(Y.ni[n - 1])}</td>${C.map(c => `<td>${B(c.ni.avg)}</td>`).join('')}</tr>
+      <tr><td>Margen neto${corrOn ? ' (corregido)' : ''}</td><td>${pct(R.nm[n - 1])}</td>${C.map(c => `<td>${pct(c.nm)}</td>`).join('')}</tr>` : ''}
+      ${corrOn ? `<tr><td>BPA consenso sin tocar</td><td>${E(lastEps)}</td>${C.map(c => `<td>${E(c.epsRaw)}</td>`).join('')}</tr>
+      <tr><td>Recorte por optimismo</td><td></td>${C.map(c => `<td>${isNum(c.epsRaw) && c.epsRaw > 0 ? cutTxt(c.h) : '–'}</td>`).join('')}</tr>` : ''}
+      <tr><td>${epsLbl}</td><td>${E(lastEps)}</td>${C.map(c => `<td><b>${E(c.eps.avg)}</b></td>`).join('')}</tr>
       ${full ? `<tr><td>BPA calculado ${help('Beneficio neto previsto / número de acciones actual. Sirve para comprobar el BPA del proveedor; si las acciones bajan por recompras, el BPA real será algo mayor.')}</td><td></td>${C.map(c => `<td>${sameUnits ? E(c.epsCalc) : '–'}</td>`).join('')}</tr>` : ''}
       <tr><td>Nº de analistas (ventas)</td><td></td>${C.map(c => `<td>${isNum(c.revenue.n) ? fmt(c.revenue.n, 0) : '–'}${c.few ? ' <span class="badge down">pocos</span>' : ''}</td>`).join('')}</tr>
-      <tr><td>PER con el precio actual ${help('Precio actual / BPA previsto de cada año. Sirve para ver si la acción está cara respecto a lo que se espera que gane.')}</td><td>${mult(L.eps > 0 ? div(M.price, lastEps) : null)}</td>${C.map(c => `<td>${sameUnits && c.eps.avg > 0 ? mult(div(M.price, c.eps.avg)) : '–'}</td>`).join('')}</tr>
+      <tr><td>PER con el precio actual${corrOn ? ' (BPA corregido)' : ''} ${help('Precio actual / BPA previsto de cada año. Sirve para ver si la acción está cara respecto a lo que se espera que gane.')}</td><td>${mult(L.eps > 0 ? div(M.price, lastEps) : null)}</td>${C.map(c => `<td>${sameUnits && c.eps.avg > 0 ? mult(div(M.price, c.eps.avg)) : '–'}</td>`).join('')}</tr>
       <tr><td>Acuerdo entre analistas</td><td></td>${C.map(c => `<td>${levelBadge(c.agr.score)}</td>`).join('')}</tr>
     </tbody></table></div>
     <h3 style="margin-top:1rem">Detalle: media, mínimo, máximo y número de analistas</h3>
     <div class="tbl-wrap"><table><thead><tr><th></th>${C.map(c => `<th>${esc(fy(c))}<div class="small muted">cierre ${esc(c.date)}</div></th>`).join('')}</tr></thead><tbody>
       ${metric('Ventas', 'revenue', B, c => c.agr.rev)}
-      ${full ? metric('EBITDA', 'ebitda', B) + metric('EBIT (beneficio operativo)', 'ebit', B) + metric('Beneficio neto', 'ni', B, null, 'Normalmente ajustado: sin partidas extraordinarias.') : ''}
-      ${metric('BPA (beneficio por acción)', 'eps', E, c => c.agr.eps, 'Normalmente ajustado: sin partidas extraordinarias.')}
+      ${full ? metric('EBITDA', 'ebitda', B) + metric('EBIT (beneficio operativo)', 'ebit', B) + metric(corrOn ? 'Beneficio neto, corregido' : 'Beneficio neto', 'ni', B, null, 'Normalmente ajustado: sin partidas extraordinarias.') : ''}
+      ${metric(corrOn ? 'BPA (beneficio por acción), corregido' : 'BPA (beneficio por acción)', 'eps', E, c => c.agr.eps, 'Normalmente ajustado: sin partidas extraordinarias.')}
     </tbody></table></div>
     <p class="small muted">Dispersión = (máximo − mínimo) / media. En ventas, menos de un 8 % es mucho acuerdo y más de un 20 % es poco; en el BPA, menos de un 15 % y más de un 40 %. Cuanto más lejano el año, menos analistas y más dispersión: es normal.</p>
     ${revisions.length ? `<h3 style="margin-top:1rem">Revisiones del BPA ${help('Cambios en las estimaciones recientes. Si los analistas suben sus previsiones (revisiones al alza), suele ser buena señal; si las bajan, mala.')}</h3>
@@ -1249,16 +1292,26 @@ function renderEstimates(out, M, R, data, refresh) {
     { label: name + ' histórico', data: s.h, borderColor: col[0], backgroundColor: col[0], spanGaps: true },
     { label: 'Mínimo analistas', data: s.low, borderColor: 'transparent', backgroundColor: 'transparent', pointRadius: 0, spanGaps: true },
     { label: 'Rango analistas (mín.–máx.)', data: s.high, borderColor: 'transparent', backgroundColor: col[2] + '33', fill: '-1', pointRadius: 0, spanGaps: true },
-    { label: 'Media analistas', data: s.avg, borderColor: col[2], backgroundColor: col[2], borderDash: [6, 4], spanGaps: true }] },
+    { label: s.raw ? 'Media analistas corregida' : 'Media analistas', data: s.avg, borderColor: col[2], backgroundColor: col[2], borderDash: [6, 4], spanGaps: true },
+    ...(s.raw ? [{ label: 'Media analistas sin tocar', data: s.raw, borderColor: col[3], backgroundColor: col[3], borderDash: [2, 3], pointRadius: 2, spanGaps: true }] : [])] },
     options: { plugins: { legend: { labels: { boxWidth: 12, filter: it => !/Mínimo/.test(it.text) } } } } });
   if (sameUnits) {
     draw('#ech1', series(Y.revenue, 'revenue', 1e6), 'Ventas (M)');
-    draw('#ech2', series(Y.eps, 'eps', 1), 'BPA');
+    const se = series(Y.eps, 'eps', 1);
+    if (corrOn) se.raw = Y.eps.slice(-10).map((v, i) => i === k - 1 && isNum(v) ? v : null).concat(C.map(c => isNum(c.epsRaw) ? c.epsRaw : null));
+    draw('#ech2', se, 'BPA');
   } else {
     $('#ech1').closest('.grid').innerHTML = '';
   }
 
   $('#erefresh').addEventListener('click', ev => { ev.preventDefault(); refresh(); });
+  const rerender = () => {
+    store.set(EST_CORR, { on: (out.querySelector('input[name=ecorr]:checked') || {}).value !== 'off', k: +$('#ecorrk').value });
+    charts = charts.filter(ch => { if (out.contains(ch.canvas)) { ch.destroy(); return false; } return true; });
+    renderEstimates(out, M, R, data, refresh);
+  };
+  out.querySelectorAll('input[name=ecorr]').forEach(r => r.addEventListener('change', rerender));
+  $('#ecorrk').addEventListener('change', rerender);
   $('#euse').addEventListener('click', () => {
     const pk = 'proj:' + d.ticker;
     const cur = store.get(pk) || {};
@@ -1582,8 +1635,20 @@ function guide() {
   <ol><li><b>¿Están de acuerdo los analistas?</b> Mira la <b>dispersión</b>: (máximo − mínimo) / media. Si para el próximo año un analista espera un BPA de 5,8 y otro de 6,2 con una media de 6, la dispersión es del 7 %: mucho acuerdo. Si van de 3 a 9, es del 100 %: nadie sabe lo que va a pasar. La web lo resume en la nota <b>Acuerdo entre analistas</b> (0-100), con los mismos tramos que el índice de predecibilidad.</li>
   <li><b>¿Cuántos analistas hay?</b> Con 1-3 la media es poco representativa (la nota no pasa de «media»). Con 15 o más, mucho mejor.</li>
   <li><b>¿Encaja con su historia?</b> El cuadro «Consenso frente a su historia» compara lo que esperan los analistas con las medias de 5 y 10 años. Si la empresa es predecible y los analistas esperan algo parecido a su pasado, la previsión es razonable. Si esperan mucho más (o mucho menos), busca el motivo antes de creértelo.</li></ol>
+  <h3>La corrección del optimismo</h3>
+  <p>Los analistas aciertan bastante con las ventas, pero con el beneficio suelen pasarse. Los estudios más citados lo miden en el S&amp;P 500 comparando lo que preveían con lo que luego ganaron las empresas:</p>
+  <div class="tbl-wrap"><table><thead><tr><th>Cuánto falta para el cierre del ejercicio</th><th>BPA previsto frente al real</th><th>Recorte que aplica la web</th></tr></thead><tbody>
+    <tr><td>1 año</td><td>un 10 % más alto</td><td>−10 %</td></tr>
+    <tr><td>2 años</td><td>un 18 % más alto</td><td>−18 %</td></tr>
+    <tr><td>3 años</td><td>un 22 % más alto</td><td>−22 %</td></tr>
+    <tr><td>4 años</td><td>sin dato directo</td><td>−23 % (extrapolado)</td></tr>
+    <tr><td>5 años</td><td>preveían crecer un 10-12 % al año; fue un 6 % (≈ 21 % menos de BPA)</td><td>−24 % (algo más que el 21 %, por prudencia)</td></tr>
+  </tbody></table></div>
+  <p>Por eso, en la pestaña de previsiones puedes elegir entre el <b>consenso corregido</b> (opción por defecto) y el <b>consenso sin tocar</b>. El corregido recorta el BPA y el beneficio neto (media, mínimo y máximo) según el tiempo que falte para el cierre de cada ejercicio: si faltan 6 meses, el recorte es de un 5 %; si faltan 2 años, de un 18 %. Las ventas no se tocan. La <b>intensidad</b> te deja aplicar la mitad del recorte (suave) o un 50 % más (fuerte). Ejemplo: si los analistas esperan un BPA de 10 $ dentro de 2 años, el corregido es 8,20 $. La tabla muestra las dos cifras y el botón «Usar el consenso en la proyección» usa la que hayas elegido.</p>
+  <p><b>Cuándo no aplicarla:</b> justo después de una recesión (2002, 2009, 2020) los analistas se quedaron <b>cortos</b>, porque los beneficios se recuperaron más rápido de lo que esperaban. Son medias del mercado: en una empresa concreta el error puede ser mayor o menor, y en las cíclicas o con pérdidas suele ser mayor.</p>
+  <p class="small muted">Fuentes: McKinsey, «Prophets and profits» (2001), con datos I/B/E/S del S&amp;P 500 de 1985 a 2000; McKinsey, «Equity analysts: Still too bullish» (2010), 25 años de datos.</p>
   <h3>Limitaciones que conviene saber</h3>
-  <ul><li>Los analistas suelen ser <b>optimistas</b>, sobre todo a 2-3 años vista, y fallan más en empresas cíclicas o en pérdidas.</li>
+  <ul><li>Los analistas suelen ser <b>optimistas</b>, sobre todo a 2-3 años vista, y fallan más en empresas cíclicas o en pérdidas (ver la corrección de arriba).</li>
   <li>Estiman el BPA <b>ajustado</b> (sin partidas extraordinarias), que suele ser algo mayor que el BPA oficial que ves en Estados financieros.</li>
   <li>El proveedor gratuito no da previsiones de flujo de caja libre (FCF). Para el DCF puedes usar el crecimiento de ventas del consenso como referencia.</li></ul>
   <p><b>Uso práctico:</b> el botón <b>Usar el consenso en la proyección</b> copia el margen neto de los analistas en la Parte 1 y un crecimiento de ventas «equivalente»: sigue las ventas que esperan los analistas mientras haya al menos 3 que las estimen y, después, supone que el crecimiento se frena a la mitad (como mucho un 10 % al año). Así, una empresa que hoy crece un 60 % no se proyecta creciendo un 60 % durante 5 años, algo que casi nunca ocurre. Si tú crees que las ventas se estancarán antes, baja ese número: la proyección es tuya. Luego mira el escenario pesimista: si aun así te da una rentabilidad aceptable, tienes margen de seguridad aunque los analistas se equivoquen.</p></div>
