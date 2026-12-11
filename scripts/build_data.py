@@ -44,6 +44,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import insiders as ins  # noqa: E402
 import technical as tech  # noqa: E402
+import picks as pk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "site" / "data"
@@ -730,6 +731,59 @@ def load_sic(ciks):
     return res
 
 
+def previous_picks():
+    """picks.json de la ejecución anterior: primero la web publicada y, si no, la caché de Actions."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "Ethereal-Owl/web-inversion")
+    owner, name = repo.split("/", 1)
+    url = os.environ.get("PICKS_PREV_URL") or f"https://{owner.lower()}.github.io/{name}/data/picks.json"
+    try:
+        r = requests.get(url, headers={"User-Agent": BROWSER_UA}, timeout=30)
+        if r.status_code == 200:
+            print(f"  historial anterior: {url}")
+            return r.json()
+        print(f"  {url}: HTTP {r.status_code}")
+    except Exception as e:
+        print(f"  {url}: {e}")
+    p = CACHE / "picks.json"
+    if p.exists():
+        print("  historial anterior: caché")
+        return json.loads(p.read_text())
+    print("  AVISO: sin historial anterior; el historial real empieza hoy")
+    return None
+
+
+def build_picks(tick_list, fundamentals, prices, sic, fx):
+    comps = []
+    for t in tick_list:
+        px = prices.get(t["ticker"])
+        f = fundamentals[t["cik"]]
+        if not px or not px.get("price"):
+            continue
+        fxr = 1.0 if f["currency"] == "USD" else fx.get(f["currency"])
+        if not fxr:
+            continue
+        comps.append({"t": t["ticker"], "n": t["name"], "s": sic.get(t["cik"], {}).get("sic", ""), "fx": fxr,
+                      "years": f["years"], "annual": f["annual"],
+                      "shares": f.get("sharesOutstanding") or _last(f["annual"].get("sharesDiluted")),
+                      "hist": px.get("history"), "price": px["price"]})
+    bench = {}
+    for b in ("SPY", "IJH"):
+        bp = yahoo_prices(b) or stooq_prices(b)
+        bench[b] = (bp or {}).get("history") or []
+        print(f"  {b}: {len(bench[b])} meses")
+    out, scores = pk.build(comps, bench, previous_picks())
+    (OUT / "picks.json").write_text(json.dumps(out, separators=(",", ":"), allow_nan=False))
+    CACHE.mkdir(exist_ok=True)
+    (CACHE / "picks.json").write_text(json.dumps(out, separators=(",", ":"), allow_nan=False))
+    for k, S in out["strategies"].items():
+        st = S["backtest"]["stats"] or {}
+        print(f"  {k}: universo {S['universe']} | lista {S['month']}: {', '.join(x['t'] for x in S['picks'])}")
+        print(f"    simulación {st.get('months')} meses: {st.get('cagr')} anual vs índice {st.get('bench')} y universo {st.get('univ')}"
+              f" | vol {st.get('vol')} | caída máx {st.get('maxdd')} | t {st.get('t')} | rotación {st.get('turnover')}")
+        print(f"    real: {S['livePerf']}")
+    return scores
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
@@ -739,6 +793,7 @@ def main():
     ap.add_argument("--skip-13f", action="store_true")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--skip-insiders", action="store_true")
+    ap.add_argument("--skip-picks", action="store_true", help="no calcular las selecciones mensuales")
     ap.add_argument("--insider-max", type=int, default=10000,
                     help="máximo de formularios 4 recientes que se descargan en cada ejecución")
     args = ap.parse_args()
@@ -862,6 +917,16 @@ def main():
         if zf is not None:
             zf.close()
 
+    pick_scores = {}
+    if not args.skip_prices and not args.skip_picks:
+        print("Selecciones mensuales (estilo ProPicks)")
+        try:
+            pick_scores = build_picks(tick_list, fundamentals, prices, sic, fx)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            print(f"  error en las selecciones: {e}", file=sys.stderr)
+
     print("Escribiendo ficheros")
     index, screener, mcaps = [], [], {}
     for t in tick_list:
@@ -871,7 +936,7 @@ def main():
         doc = {"ticker": t["ticker"], "name": t["name"], "cik": t["cik"], "exchange": t["exchange"],
                "sector": info.get("sic", ""), "country": info.get("country", ""), "web": info.get("web", ""),
                **f, "price": px, "tech": techs.get(t["ticker"]), "fxUSD": fx.get(f["currency"]), "holders": sorted(holders.get(t["ticker"], []), key=lambda h: -h["value"]),
-               "insiders": insiders.get(t["cik"])}
+               "insiders": insiders.get(t["cik"]), "pick": pick_scores.get(t["ticker"])}
         (OUT / "c" / f"{t['ticker']}.json").write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False,
                                                                  default=lambda o: None))
         index.append([t["ticker"], t["name"], t["exchange"]])
@@ -880,7 +945,7 @@ def main():
         tc = techs.get(t["ticker"]) or {}
         screener.append({"t": t["ticker"], "n": t["name"], "s": info.get("sic", ""), "c": f["currency"],
                          "p": px.get("price") if px else None, **m, "h": len(holders.get(t["ticker"], [])),
-                         "rsi": tc.get("rsi"), "adx": tc.get("adx")})
+                         "rsi": tc.get("rsi"), "adx": tc.get("adx"), "ps": (pick_scores.get(t["ticker"]) or {}).get("score")})
     (OUT / "index.json").write_text(json.dumps(index, separators=(",", ":")))
     (OUT / "screener.json").write_text(json.dumps(screener, separators=(",", ":")))
     if not args.skip_prices and not args.skip_technical:
