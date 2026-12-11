@@ -876,6 +876,32 @@ function tabDCF(el, M, R) {
 }
 
 // ---------------------------------------------------------------- Proyección
+// PER de salida orientativo según el crecimiento esperado del BPA (tabla de la guía: ~5 % → 12-15, ~10 % → 18-22,
+// ≥15 % → 25 o más). Entre puntos se interpola; por encima del 25 % de crecimiento no se pasa de 30.
+const PE_BY_GROWTH = [[0, 10], [0.05, 13.5], [0.10, 20], [0.15, 25], [0.20, 28], [0.25, 30]];
+function peForGrowth(g) {
+  if (!isNum(g)) return null;
+  const T = PE_BY_GROWTH;
+  if (g <= T[0][0]) return T[0][1];
+  for (let i = 1; i < T.length; i++) {
+    const [g1, p1] = T[i], [g0, p0] = T[i - 1];
+    if (g <= g1) return p0 + (p1 - p0) * (g - g0) / (g1 - g0);
+  }
+  return T[T.length - 1][1];
+}
+// Las tres referencias del PER de salida y la sugerida (la menor). El crecimiento que se usa es el del BPA a margen
+// constante (ventas + recompras), porque una mejora de margen no se repite eternamente y no justifica un PER mayor.
+function exitPeRefs(M, R, q) {
+  const eps = M.L.eps;
+  const cur = isNum(eps) && eps > 0 && q.price > 0 ? q.price / eps : null;
+  const hist = median(R.pe.slice(-10));
+  const gr = isNum(q.g) && isNum(q.shg) ? (1 + q.g) / (1 + q.shg) - 1 : null;
+  const byG = peForGrowth(gr);
+  const refs = [['cur', cur], ['hist', hist], ['growth', byG]].filter(([, v]) => isNum(v) && v > 0);
+  const min = refs.length ? refs.reduce((a, b) => (b[1] < a[1] ? b : a)) : null;
+  return { cur, hist, gr, byG, which: min ? min[0] : null, raw: min ? min[1] : null, value: min ? +clamp(min[1], 6, 40).toFixed(1) : 15 };
+}
+
 function tabProjection(el, M, R) {
   const { d, Y, L, n, ccy } = M;
   const key = 'proj:' + d.ticker;
@@ -887,11 +913,17 @@ function tabProjection(el, M, R) {
     g: clamp(isNum(revC5) ? revC5 : 0.05, -0.05, 0.15),
     nm: clamp(avg(R.nm.slice(-3)) ?? div(L.ni, L.revenue) ?? 0.1, -0.5, 0.6),
     shg: clamp(isNum(shg) ? shg : 0, -0.05, 0.05),
-    pe: clamp(isNum(peHist) ? peHist : 15, 8, 40),
     payout: clamp(avg(R.payout.slice(-3)) ?? 0, 0, 1),
-    price: M.price
+    price: M.price,
+    peAuto: true
   };
-  const s = Object.assign({}, def, store.get(key) || {});
+  def.pe = exitPeRefs(M, R, def).value;
+  const saved = store.get(key) || {};
+  // Proyecciones guardadas antes de este cambio: si el PER era el antiguo valor por defecto (mediana de 10 años),
+  // se pasa al nuevo cálculo automático; si lo había cambiado a mano, se respeta.
+  if (isNum(saved.pe) && saved.peAuto === undefined) saved.peAuto = Math.abs(saved.pe - clamp(isNum(peHist) ? peHist : 15, 8, 40)) < 0.05;
+  const s = Object.assign({}, def, saved);
+  let peAuto = s.peAuto !== false;
   const P = predictability(M, R);
   // Margen neto actual de la empresa (12 meses o media de 3 años), para avisar si el supuesto está muy lejos.
   const refNm = (() => { const a = div(L.ni, L.revenue); return isNum(a) ? a : avg(R.nm.slice(-3)); })();
@@ -900,13 +932,13 @@ function tabProjection(el, M, R) {
   <div class="card">
     <h2>Proyección de resultados y rentabilidad esperada</h2>
     <p class="info">¿No sabes qué poner? Lee la <a href="#/guia">guía paso a paso</a> (parte 1).</p>
-    <div class="info"><b>Importante:</b> esta es una <b>proyección propia</b>, no la de los analistas (esa está en la pestaña <a href="#/c/${esc(d.ticker)}/previsiones">Previsiones de analistas</a>, desde donde puedes copiarla aquí). Parte de los históricos de la empresa. Los valores por defecto son: crecimiento de ventas de los últimos 5 años, margen neto medio de 3 años, variación media del nº de acciones, PER mediano de 10 años y payout medio. Ajústalos a lo que tú creas razonable.</div>
+    <div class="info"><b>Importante:</b> esta es una <b>proyección propia</b>, no la de los analistas (esa está en la pestaña <a href="#/c/${esc(d.ticker)}/previsiones">Previsiones de analistas</a>, desde donde puedes copiarla aquí). Parte de los históricos de la empresa. Los valores por defecto son: crecimiento de ventas de los últimos 5 años, margen neto medio de 3 años, variación media del nº de acciones, PER de salida prudente (el menor entre el PER actual, la mediana de 10 años y el que corresponde a su crecimiento) y payout medio. Ajústalos a lo que tú creas razonable.</div>
     <div class="form-grid">
       ${f('py', 'Años de inversión', s.years, '1')}
       ${f('pg', 'Crecimiento anual de ventas (%)', s.g * 100, '0.5')}
       ${f('pnm', 'Margen neto (%)', s.nm * 100, '0.5', DEF.nm)}
       ${f('psh', 'Variación anual de acciones (%)', s.shg * 100, '0.25', DEF.shg)}
-      ${f('ppe', 'PER de salida', s.pe, '0.5', 'El PER al que crees que cotizará al final del periodo. Por defecto, la mediana de los últimos 10 años.')}
+      ${f('ppe', 'PER de salida', s.pe, '0.5', 'El PER al que crees que cotizará al final del periodo. Por defecto, el menor entre el PER actual, la mediana de 10 años y el PER que corresponde a su crecimiento esperado. Debajo del resultado verás de dónde sale cada número.')}
       ${f('ppo', 'Payout (%)', s.payout * 100, '1', DEF.payout)}
       ${f('ppx', `Precio de compra (${esc(ccy)})`, s.price, 'any')}
       ${f('ptg', 'Rentabilidad anual que quieres (%)', s.target ?? 10, '0.5', 'La rentabilidad mínima que te exiges. Como referencia, el índice S&P 500 ha dado históricamente en torno a un 9-10 % anual.')}
@@ -934,6 +966,10 @@ function tabProjection(el, M, R) {
     destroyCharts();
     const v = id => parseFloat($('#' + id).value);
     const p = { years: clamp(Math.round(v('py')) || 5, 1, 30), g: v('pg') / 100, nm: v('pnm') / 100, shg: v('psh') / 100, pe: v('ppe'), payout: v('ppo') / 100, price: v('ppx'), target: v('ptg') };
+    // PER de salida automático: se recalcula con el crecimiento y el precio que haya en cada momento.
+    const peR = exitPeRefs(M, R, p);
+    if (peAuto) { p.pe = peR.value; $('#ppe').value = peR.value; }
+    p.peAuto = peAuto;
     store.set(key, p);
     if (!isNum(L.revenue) || !isNum(L.shares)) { out.innerHTML = '<div class="note">Faltan las ventas o el número de acciones para proyectar.</div>'; return; }
     const base = project(p);
@@ -960,6 +996,7 @@ function tabProjection(el, M, R) {
       <div class="box"><div class="muted small">Precio máximo para ganar un ${fmt(p.target, 1)} % anual ${help('El precio al que tendrías que comprar hoy para obtener la rentabilidad que quieres, si se cumple el escenario base.')}</div><div class="v ${isNum(maxBuy) && isNum(p.price) ? (p.price <= maxBuy ? 'good' : 'bad') : ''}">${money(maxBuy, ccy)}</div><div class="small muted">${isNum(maxBuy) && isNum(p.price) ? (p.price <= maxBuy ? 'El precio actual está por debajo' : 'El precio actual está por encima') : ''}</div></div>
       <div class="box"><div class="muted small">BPA en ${p.years} años</div><div class="v">${money(base.rows[base.rows.length - 1].eps, ccy)}</div><div class="small muted">hoy ${money(L.eps, ccy)}</div></div>
     </div>
+    ${exitPeBox(peR, p, peAuto)}
     ${isNum(epsG) && isNum(peG) ? `<p class="small">De dónde sale la rentabilidad base: <b>${pct(epsG)}</b> al año por el crecimiento del BPA (de ${money(eps0, ccy)} a ${money(epsN, ccy)}), <b>${pct(peG)}</b> al año por el cambio de PER (de ${mult(pe0)} a ${mult(p.pe)}) y <b>${pct(divG)}</b> por dividendos. ${help('Rentabilidad ≈ (1 + crecimiento del BPA) × (1 + cambio del PER) − 1, más los dividendos. Si buena parte sale del cambio de PER, depende de que el mercado pague más que hoy por cada dólar de beneficio, y eso es lo más incierto.')}</p>` : ''}
     <h3>Escenarios</h3>
     <div class="tbl-wrap"><table><thead><tr><th>Escenario</th><th>Crec. ventas</th><th>Margen neto</th><th>PER salida</th><th>Precio objetivo</th><th>Rentab. anual</th></tr></thead><tbody>
@@ -983,10 +1020,14 @@ function tabProjection(el, M, R) {
     const histEps = Y.eps.concat(base.rows.map(() => null));
     const projEps = Y.eps.map((v, i) => i === Y.eps.length - 1 ? v : null).concat(base.rows.map(r => r.eps));
     const C = COLORS();
+    const useSug = $('#pesug');
+    if (useSug) useSug.addEventListener('click', () => { peAuto = true; run(); });
     chart($('#pch'), { type: 'line', data: { labels, datasets: [
       { label: 'BPA histórico', data: histEps, borderColor: C[0], backgroundColor: C[0], spanGaps: true },
       { label: 'BPA proyectado (base)', data: projEps, borderColor: C[2], backgroundColor: C[2], borderDash: [6, 4], spanGaps: true }] } });
   };
+  // Si escribe un PER a mano, deja de calcularse solo (este aviso va antes que el recálculo general).
+  $('#ppe').addEventListener('input', () => { peAuto = false; });
   el.querySelectorAll('input').forEach(i => i.addEventListener('input', run));
   el.querySelectorAll('button[data-avg]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.avg === '5' ? 'a5' : 'a10';
@@ -1000,11 +1041,28 @@ function tabProjection(el, M, R) {
       const vv = lim ? clamp(v, lim[0], lim[1]) : v;
       const x = r.f === pct ? vv * 100 : vv;
       inp.value = +x.toFixed(2);
+      if (r.input === 'ppe') peAuto = false;
     });
     run();
   }));
   $('#preset').addEventListener('click', () => { store.set(key, null); tabProjection(el, M, R); });
   run();
+}
+
+// Cuadro que explica el PER de salida: las tres referencias, cuál es la menor y si se está usando.
+function exitPeBox(r, p, auto) {
+  const mark = k => r.which === k ? ' class="pick"' : '';
+  const row = (k, label, v, why) => `<tr${mark(k)}><td>${label}</td><td><b>${isNum(v) ? mult(v) : '–'}</b></td><td class="small muted">${why}</td></tr>`;
+  const gTxt = isNum(r.gr) ? `El BPA crecería un ${pct(r.gr)} al año con tus supuestos de ventas y acciones (sin contar mejoras de margen)` : 'Faltan datos de crecimiento';
+  return `<h3>PER de salida: de dónde sale ${help('Nadie sabe a qué PER cotizará la acción dentro de unos años. Por prudencia se toma el menor de tres referencias: así la rentabilidad sale sobre todo del crecimiento del beneficio y no de que el mercado pague más por cada dólar de beneficio.')}</h3>
+    <div class="tbl-wrap"><table class="perref"><thead><tr><th>Referencia</th><th>PER</th><th>Qué significa</th></tr></thead><tbody>
+      ${row('cur', 'PER actual', r.cur, 'Precio de compra / BPA de los últimos 12 meses. Supone que el mercado no cambia de opinión.')}
+      ${row('hist', 'Mediana de 10 años', r.hist, 'A cuánto ha cotizado normalmente. Engaña si antes crecía mucho más que ahora.')}
+      ${row('growth', 'Acorde a su crecimiento', r.byG, `${gTxt}. Orientación: ~5 % → PER 12-15; ~10 % → 18-22; 15 % o más → 25 o más (máximo 30).`)}
+    </tbody></table></div>
+    <p class="small">PER sugerido (el menor de los tres${isNum(r.raw) && Math.abs(r.raw - r.value) > 0.05 ? ', limitado al rango 6-40' : ''}): <b>${mult(r.value)}</b>. ${auto
+      ? 'Es el que se está usando; cambia solo si cambias el crecimiento, las acciones o el precio. Si escribes otro PER, se respeta el tuyo.'
+      : `Estás usando un PER de salida de <b>${mult(p.pe)}</b> puesto a mano${isNum(p.pe) && p.pe > r.value * 1.2 ? ', bastante por encima del sugerido: la rentabilidad depende de que el mercado pague más que la referencia más prudente' : ''}. <button class="btn ghost" id="pesug">Usar el sugerido (${mult(r.value)})</button>`}</p>`;
 }
 
 // ---------------------------------------------------------------- Previsiones de analistas
@@ -1347,7 +1405,7 @@ function renderEstimates(out, M, R, data, refresh) {
     </tbody></table></div>
     <p class="small muted">Márgenes del consenso: media de los próximos ${near.length} ejercicios. «En línea» = menos de 3 puntos de diferencia (5 en el BPA).</p>
     <p style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn ghost" id="euse" ${projG ? '' : 'disabled'}>Usar el consenso en la proyección</button></p>
-    ${projG ? `<p class="small muted">El botón pone en la pestaña «Proyección y rentabilidad» un crecimiento de ventas del <b>${pct(projG.g)}</b> anual durante ${projYears} años${projNm !== null ? ` y un margen neto del <b>${pct(projNm)}</b>${projAnchor ? ` (el que lleva al BPA ${corrOn ? 'corregido' : 'que esperan los analistas'} para ${esc(projAnchor.c.date.slice(0, 4))}: ${E(projAnchor.c.eps.avg)}${corrOn && isNum(projAnchor.c.epsRaw) ? `; sin tocar sería ${E(projAnchor.c.epsRaw)}` : ''})` : (corrOn ? ' (el de los analistas, corregido)' : ' (el de los analistas)')}` : ''}. Ese ${pct(projG.g)} sale de las ventas que esperan los analistas hasta ${esc(projG.until)} y, a partir de ahí, de suponer que el crecimiento se frena (${pct(projG.tail)} al año). No se usa el crecimiento de los primeros años para todo el periodo, porque los crecimientos muy altos casi nunca duran. El resto de supuestos (PER, acciones, payout) se quedan como estén.${isNum(projEps) ? ` Con estos supuestos y el número de acciones de hoy, el BPA dentro de ${projYears} años saldría en torno a <b>${E(projEps)}</b>.` : ''}</p>` : ''}
+    ${projG ? `<p class="small muted">El botón pone en la pestaña «Proyección y rentabilidad» un crecimiento de ventas del <b>${pct(projG.g)}</b> anual durante ${projYears} años${projNm !== null ? ` y un margen neto del <b>${pct(projNm)}</b>${projAnchor ? ` (el que lleva al BPA ${corrOn ? 'corregido' : 'que esperan los analistas'} para ${esc(projAnchor.c.date.slice(0, 4))}: ${E(projAnchor.c.eps.avg)}${corrOn && isNum(projAnchor.c.epsRaw) ? `; sin tocar sería ${E(projAnchor.c.epsRaw)}` : ''})` : (corrOn ? ' (el de los analistas, corregido)' : ' (el de los analistas)')}` : ''}. Ese ${pct(projG.g)} sale de las ventas que esperan los analistas hasta ${esc(projG.until)} y, a partir de ahí, de suponer que el crecimiento se frena (${pct(projG.tail)} al año). No se usa el crecimiento de los primeros años para todo el periodo, porque los crecimientos muy altos casi nunca duran. El resto de supuestos (acciones, payout) se quedan como estén. El PER de salida, si no lo has cambiado a mano, se recalcula con el nuevo crecimiento (el menor entre el PER actual, la mediana de 10 años y el que corresponde a ese crecimiento).${isNum(projEps) ? ` Con estos supuestos y el número de acciones de hoy, el BPA dentro de ${projYears} años saldría en torno a <b>${E(projEps)}</b>.` : ''}</p>` : ''}
   </div>
   <div class="card">
     <h2>Estimaciones año a año</h2>
@@ -1839,7 +1897,12 @@ function guide() {
   <dt>Crecimiento anual de ventas</dt><dd>Por defecto, lo que creció en los últimos 5 años. Mira en el cuadro de medias el crecimiento a 5 y a 10 años. Usa el <b>menor</b> de los dos y, si la empresa es ya muy grande, réstale un poco. Referencias: empresa madura (Coca-Cola, Procter & Gamble) 3-6 %; empresa de calidad que aún crece (Visa, Microsoft) 8-12 %; más del 15 % durante 5 años lo consiguen muy pocas.</dd>
   <dt>Margen neto</dt><dd>Por defecto, la media de los últimos 3 años. Compárala con las medias de 5 y 10 años del cuadro de fiabilidad. Si el margen reciente es mucho mayor que el de antes, usa un número intermedio o la media de 10 años.</dd>
   <dt>Variación anual de acciones</dt><dd>Si la empresa recompra acciones, saldrá negativo (por ejemplo −2 %) y eso aumenta tu beneficio por acción. Si emite acciones, saldrá positivo. Suele bastar con el valor por defecto.</dd>
-  <dt>PER de salida (la casilla más importante)</dt><dd>Es a cuántas veces beneficios crees que cotizará la acción dentro de 5 años. Por defecto, la mediana de los últimos 10 años. Reglas prudentes: no pongas más que el PER actual ni más que la mediana histórica; empresa madura 12-18; buena empresa con crecimiento moderado 18-25; más de 25 solo para empresas excepcionales que sigan creciendo rápido. Si hoy cotiza a PER 40, asumir que seguirá a 40 es arriesgado.</dd>
+  <dt>PER de salida (la casilla más importante)</dt><dd>Es a cuántas veces beneficios crees que cotizará la acción dentro de 5 años. Nadie lo sabe, y los analistas tampoco lo publican: dan el <b>PER adelantado</b> (precio de hoy / BPA del año que viene) y un precio objetivo a 12 meses, nunca un PER a 5 años. Por eso la web lo estima con tres referencias y, por defecto, usa <b>la menor</b>:
+  <ol><li><b>PER actual</b> (precio / BPA de los últimos 12 meses): supone que el mercado no cambia de opinión.</li>
+  <li><b>Mediana de 10 años</b>: a cuánto ha cotizado normalmente. Cuidado: si antes crecía mucho más que ahora, engaña.</li>
+  <li><b>PER acorde a su crecimiento</b>: se mira cuánto crecería el BPA con tus supuestos de ventas y recompras (sin contar mejoras de margen, que no duran siempre) y se traduce con esta tabla orientativa: crecimiento 0 % o negativo → 10; ~5 % → 12-15; ~10 % → 18-22; ~15 % → 25; 20 % → 28; 25 % o más → 30 como máximo. Como referencia, el S&amp;P 500 cotiza a un PER de 20-22 y el software maduro a 20-25.</li></ol>
+  Debajo del resultado verás un cuadro con los tres números y cuál se ha elegido. Si cambias el crecimiento (o pulsas «Usar el consenso en la proyección»), el PER sugerido se recalcula solo. Si escribes otro PER a mano, se respeta el tuyo y el cuadro te recuerda cuál sería el sugerido. Después prueba un PER algo más bajo: si la inversión solo sale bien con un PER de salida alto, es arriesgada.
+  <br><b>Ejemplo real (Intuit, diciembre de 2026):</b> cotiza a un PER de unos 16, su mediana de 10 años es de unos 40 (de cuando crecía al 15-20 % anual) y ahora se espera que crezca menos. Con la mediana de 40, la proyección daba un 27 % anual, casi todo porque el PER pasaba de 16 a 40. La web ahora toma el menor, 16: la rentabilidad sale del crecimiento del beneficio y no de suponer que el mercado volverá a pagar 40 veces beneficios.</dd>
   <dt>Payout</dt><dd>Parte del beneficio que reparte como dividendo. Deja el valor por defecto.</dd>
   <dt>Rentabilidad anual que quieres</dt><dd>Tu objetivo. Como referencia, el índice S&amp;P 500 ha dado en torno a un 9-10 % anual a largo plazo; si no esperas superarlo, comprar el índice es más sencillo. Un 10-12 % es un objetivo razonable.</dd></dl>
   <h3>Cómo leer el resultado</h3>
@@ -1889,10 +1952,10 @@ function guide() {
   <p>Una empresa cotiza a <b>100 $</b>, gana <b>5 $ por acción</b> (PER 20). En <b>Métricas</b> ves que sus ventas crecieron un 9 % anual en 5 años y un 7 % en 10 años, su margen es estable y su PER mediano de 10 años es 22.</p>
   <ol><li><b>Crecimiento de ventas</b>: el menor de 9 % y 7 % es 7 %; como ya es grande pongo <b>6 %</b>.</li>
   <li><b>Margen neto</b>: estable, dejo el valor por defecto.</li>
-  <li><b>PER de salida</b>: el actual es 20 y el histórico 22; me quedo con el menor, <b>20</b>. Si quiero ser más prudente, 18.</li>
-  <li><b>Resultado</b>: el BPA pasa de 5 $ a unos 6,7 $ en 5 años (6 % anual). 6,7 × 20 = 134 $, más unos 12 $ de dividendos cobrados por el camino si reparte el 40 % del beneficio: en total unos 146 $ por cada 100 $ invertidos, cerca de un <b>8 % anual</b>.</li>
-  <li><b>Decisión</b>: si mi objetivo es un 10 %, el «precio máximo» me dirá unos 91 $. Hoy está por encima: la pongo en mi lista de seguimiento y espero a que baje.</li>
-  <li><b>Contraste con el DCF</b>: si el DCF inverso dice que el precio descuenta un 6 % de crecimiento y la empresa ha crecido un 7-9 %, el precio es razonable pero no una ganga. Coincide con la conclusión anterior.</li></ol></div>
+  <li><b>PER de salida</b>: el actual es 20, el histórico 22 y, con un BPA que crece algo más de un 6 % al año, el que corresponde a su crecimiento ronda 15. La web propone el menor, <b>15</b>. Yo podría subirlo a 18 si creo que es mejor empresa que la media, pero no por encima del actual.</li>
+  <li><b>Resultado</b>: el BPA pasa de 5 $ a unos 6,7 $ en 5 años (6 % anual). Con PER 15: 6,7 × 15 ≈ 100 $, más unos 12 $ de dividendos cobrados por el camino si reparte el 40 % del beneficio: en total unos 112 $ por cada 100 $ invertidos, apenas un <b>2,4 % anual</b>. Con PER 18 serían unos 133 $, un 5,8 % anual. Fíjate en lo que pesa el PER de salida.</li>
+  <li><b>Decisión</b>: si mi objetivo es un 10 %, el «precio máximo» me dirá unos 70 $ (con PER 15) u 82 $ (con PER 18). Hoy está muy por encima: la pongo en mi lista de seguimiento y espero a que baje.</li>
+  <li><b>Contraste con el DCF</b>: si el DCF inverso dice que el precio descuenta un 9 % de crecimiento y la empresa ha crecido un 7-9 %, el precio ya cuenta con lo mejor: no es una ganga. Coincide con la conclusión anterior.</li></ol></div>
 
   <div class="card"><h2>Termómetros del mercado y del momento de compra</h2>
   <p>Todo lo anterior sirve para saber <b>qué</b> comprar y <b>a qué precio</b>. Estos indicadores no dicen nada del negocio: solo miden el ánimo del mercado y el impulso del precio. Úsalos como mucho para afinar <b>cuándo</b> comprar algo que ya has decidido que te gusta.</p>
