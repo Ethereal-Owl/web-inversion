@@ -38,8 +38,14 @@ jobs:
           path: .cache/insiders_recent.json.gz
           key: insiders-${{ github.run_id }}
           restore-keys: insiders-
+      - name: Recuperar caché de las selecciones mensuales (historial real)
+        uses: actions/cache@v4
+        with:
+          path: .cache/picks.json
+          key: picks-${{ github.run_id }}
+          restore-keys: picks-
       - name: Comprobar el procesado
-        run: python tests/test_extract.py && python tests/test_insiders.py && python tests/test_technical.py
+        run: python tests/test_extract.py && python tests/test_insiders.py && python tests/test_technical.py && python tests/test_picks.py
       - name: Descargar y procesar datos
         env:
           SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
@@ -55,6 +61,7 @@ jobs:
       - name: Resumen de comprobación (al final para que se lea en la cola del registro)
         if: always()
         run: |
+          grep -A3 -E "^Selecciones|^  (grandes|medianas):" build.log | head -20 || true
           grep -E "^[0-9]/6|directivos|formularios|trimestres|Listo|Traceback|Error" build.log | grep -v "^  SEC 404" | tail -40 || true
           python - <<'PY'
           import json, pathlib

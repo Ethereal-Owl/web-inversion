@@ -12,7 +12,7 @@ permissions:
 jobs:
   probar:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,7 +20,7 @@ jobs:
           python-version: "3.12"
       - run: pip install requests==2.32.3
       - name: Pruebas
-        run: python tests/test_extract.py && python tests/test_insiders.py && python tests/test_technical.py
+        run: python tests/test_extract.py && python tests/test_insiders.py && python tests/test_technical.py && python tests/test_picks.py
       - name: Fuentes de mercado e indicadores técnicos
         run: |
           cd scripts && python - <<'PY'
@@ -33,4 +33,21 @@ jobs:
               x = mk.get(k) or {}
               print("MERCADO", k, {kk: vv for kk, vv in x.items() if kk != "history"}, "| historia", len(x.get("history") or []))
           print("MERCADO propio", json.dumps(mk.get("fg"), ensure_ascii=False))
+          PY
+      - name: Selecciones mensuales con ~150 empresas reales (prueba rápida, no se publica)
+        env:
+          SEC_USER_AGENT: ${{ vars.SEC_USER_AGENT }}
+        run: |
+          python scripts/build_data.py --skip-13f --skip-insiders --skip-technical --tickers \
+          AAPL,MSFT,NVDA,GOOGL,AMZN,META,AVGO,TSLA,LLY,V,MA,UNH,XOM,JNJ,WMT,PG,HD,COST,ORCL,ABBV,MRK,KO,PEP,CVX,ADBE,CRM,AMD,NFLX,TMO,ACN,MCD,CSCO,ABT,LIN,DHR,TXN,WFC,INTU,QCOM,AMAT,CAT,IBM,GE,NOW,ISRG,BKNG,UBER,PFE,AMGN,HON,LOW,UNP,SPGI,RTX,NKE,SBUX,DE,LMT,ADP,MDT,BMY,GILD,ADI,LRCX,KLAC,MU,PANW,SNPS,CDNS,REGN,VRTX,ZTS,SYK,BSX,MMC,ITW,EMR,ETN,PH,ROP,ORLY,AZO,TJX,ROST,CMG,YUM,MNST,KDP,HSY,GIS,CL,KMB,EL,MO,PM,TGT,DG,DLTR,FDX,UPS,CSX,NSC,WM,RSG,CTAS,PAYX,FAST,ODFL,VRSK,IDXX,MTD,WAT,A,IQV,HCA,CI,ELV,HUM,CVS,MCK,COR,CAH,EW,DXCM,RMD,ALGN,FSLR,ENPH,NEE,DUK,SO,D,AEP,EOG,COP,SLB,OXY,DVN,MPC,PSX,VLO,NUE,STLD,FCX,NEM,APD,SHW,ECL,DD,DOW,PPG,GWW,URI,PWR,ANET,FTNT,CRWD,DDOG,WDAY,ADSK,TEAM,EA,TTWO
+          python - <<'PY'
+          import json
+          d = json.load(open("site/data/picks.json"))
+          for k, S in d["strategies"].items():
+              print(k, "universo", S["universe"], "| lista", S["month"], [x["t"] for x in S["picks"]])
+              for x in S["picks"][:5]:
+                  print("   ", x["t"], x.get("score"), x.get("p"), x.get("m"))
+              print("   simulación", S["backtest"]["stats"])
+              for y in S["backtest"]["years"]:
+                  print("   ", y)
           PY
