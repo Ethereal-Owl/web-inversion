@@ -753,8 +753,13 @@ def previous_picks():
 
 
 def build_picks(tick_list, fundamentals, prices, sic, fx):
-    comps = []
+    comps, seen = [], set()
     for t in tick_list:
+        # una sola cotización por empresa (la principal, la primera de la lista de la SEC) y solo bolsas oficiales:
+        # las clases raras y las del mercado OTC traen precios de Yahoo poco fiables
+        if t["cik"] in seen or t.get("exchange") not in ("Nasdaq", "NYSE", "CBOE"):
+            continue
+        seen.add(t["cik"])
         px = prices.get(t["ticker"])
         f = fundamentals[t["cik"]]
         if not px or not px.get("price"):
