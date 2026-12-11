@@ -110,6 +110,10 @@ def test_live_freezes_within_month_and_rolls():
     perf = out3["strategies"]["grandes"]["livePerf"]
     assert abs(perf["months"][0]["r"] - (0.05 - P.COST * 2)) < 1e-3, perf
     assert perf["months"][1]["open"] is True
+    # con otra versión del modelo, el historial empieza de nuevo
+    out3["model"] = -1
+    out4, _ = P.build(cs, bench(), out3, today="2026-12-05")
+    assert len(out4["strategies"]["grandes"]["live"]) == 1
 
 
 def test_excluded_sectors():
@@ -117,6 +121,18 @@ def test_excluded_sectors():
     assert P.excluded_sector("Fire, Marine & Casualty Insurance")
     assert P.excluded_sector("Real Estate Investment Trusts")
     assert not P.excluded_sector("Semiconductors & Related Devices")
+
+
+def test_bad_price_jump_ignored():
+    """Un precio erróneo (×100 un mes) no debe disparar la rentabilidad del universo."""
+    cs = universe()
+    out0, _ = P.build(cs, bench(), None, today="2026-12-11")
+    u0 = out0["strategies"]["grandes"]["backtest"]["stats"]["univ"]
+    for c in cs[:30]:
+        c["hist"] = [[m, p * (100 if m == "2020-06" else 1)] for m, p in c["hist"]]
+    out1, _ = P.build(cs, bench(), None, today="2026-12-11")
+    u1 = out1["strategies"]["grandes"]["backtest"]["stats"]["univ"]
+    assert abs(u1 - u0) < 0.01, (u0, u1)
 
 
 def test_stats():

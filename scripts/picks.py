@@ -28,6 +28,9 @@ MAX_PER_SECTOR = 3
 LAG_DAYS = 120          # días tras el cierre del ejercicio hasta que se usa el informe anual
 COST = 0.001            # coste por compra o venta (comisiones y horquilla)
 BACKTEST_YEARS = 9
+MODEL_VERSION = 2       # si cambia la regla, el historial real vuelve a empezar (no se mezclan listas de reglas distintas)
+MIN_PRICE = 1.0         # no se eligen acciones de menos de 1 $ (datos poco fiables)
+MIN_MOVE, MAX_MOVE = 0.2, 3.0   # un mes con precio ×3 o ÷5 se trata como error de datos y no cuenta
 
 STRATEGIES = {
     "grandes": {"name": "Grandes empresas", "desc": "Las 500 empresas de mayor capitalización (parecido al S&P 500).",
@@ -195,7 +198,7 @@ def universe_at(cs, strat, ym, current=False):
     rows = []
     for c in cs:
         price = c.get("price") if current else c["px"].get(ym)
-        if not price:
+        if not price or price < MIN_PRICE:
             continue
         k = year_index(c, date) if not current else len(c.get("years") or []) - 1
         if k < 0:
@@ -273,9 +276,16 @@ def backtest(cs, strat, bench_px, months):
 
         def ret(t):
             a, b = by_t[t]["px"].get(ym), by_t[t]["px"].get(nx)
-            return b / a - 1 if a and b else 0.0
-        r = sum(ret(t) for t in cur) / len(cur) - COST * 2 * changed
-        u = sum(ret(x["t"]) for x in rows) / len(rows)
+            if not (a and b):
+                return 0.0
+            x = b / a
+            return x - 1 if MIN_MOVE <= x <= MAX_MOVE else None     # saltos imposibles = error de datos
+
+        def mean(rs):
+            rs = [x for x in rs if x is not None]
+            return sum(rs) / len(rs) if rs else 0.0
+        r = mean(ret(t) for t in cur) - COST * 2 * changed
+        u = mean(ret(x["t"]) for x in rows)
         ba, bb = bench_px.get(ym), bench_px.get(nx)
         if not (ba and bb):
             continue
@@ -358,7 +368,9 @@ def build(companies, bench_hist, prev=None, today=None):
     all_m = [m for m in all_m if m < cur_m]
     first = add_months(cur_m, -12 * BACKTEST_YEARS - 1)
     months = [m for m in all_m if m >= first]
-    out = {"updated": today, "nPicks": N_PICKS, "maxSector": MAX_PER_SECTOR, "cost": COST, "lag": LAG_DAYS,
+    if prev and prev.get("model") != MODEL_VERSION:
+        prev = None
+    out = {"updated": today, "model": MODEL_VERSION, "nPicks": N_PICKS, "maxSector": MAX_PER_SECTOR, "cost": COST, "lag": LAG_DAYS,
            "pillars": PILLARS, "strategies": {}}
     scores = {}
     for key, S in STRATEGIES.items():
