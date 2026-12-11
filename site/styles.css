@@ -128,3 +128,7 @@ table.scr td:nth-child(2), table.scr th:nth-child(2) { text-align: left; }
 .fg-bar span { position: absolute; top: -4px; width: 4px; height: 18px; border-radius: 2px; background: var(--text); transform: translateX(-2px); }
 .fg-scale { display: flex; justify-content: space-between; font-size: .7rem; margin-bottom: .3rem; }
 table.fgc td:last-child, table.fgc th:last-child { text-align: left; white-space: normal; min-width: 16rem; }
+.pbars { display: inline-flex; gap: 2px; align-items: flex-end; height: 22px; vertical-align: middle; }
+.pbars span { width: 7px; height: 100%; background: var(--line); border-radius: 2px; display: flex; align-items: flex-end; }
+.pbars i { display: block; width: 100%; background: var(--accent); border-radius: 2px; }
+table.picks td:nth-child(2), table.picks th:nth-child(2) { text-align: left; }

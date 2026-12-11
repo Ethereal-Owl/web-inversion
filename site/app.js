@@ -124,6 +124,7 @@ const routes = [
   [/^#\/inversores$/, investors],
   [/^#\/inversor\/(\d+)$/, investor],
   [/^#\/screener$/, screener],
+  [/^#\/selecciones(?:\/(\w+))?$/, picksPage],
   [/^#\/ayuda$/, glossary],
   [/^#\/guia$/, guide]
 ];
@@ -131,7 +132,7 @@ async function route() {
   destroyCharts();
   const h = location.hash || '#/';
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active',
-    ('#/' + (a.dataset.nav === 'home' ? '' : a.dataset.nav)) === h || (a.dataset.nav === 'inversores' && h.startsWith('#/inversor'))));
+    ('#/' + (a.dataset.nav === 'home' ? '' : a.dataset.nav)) === h || (a.dataset.nav === 'inversores' && h.startsWith('#/inversor')) || (a.dataset.nav === 'selecciones' && h.startsWith('#/selecciones'))));
   for (const [re, fn] of routes) {
     const m = h.match(re);
     if (m) {
@@ -205,6 +206,7 @@ async function home() {
   <div id="market"></div>
   <div class="grid g3">
     <a class="card" href="#/screener"><h3>Buscador de acciones</h3><p class="muted">Filtra todas las empresas por ROCE, márgenes, PER, crecimiento o deuda.</p></a>
+    <a class="card" href="#/selecciones"><h3>Selecciones del mes</h3><p class="muted">20 empresas elegidas cada mes por valor, calidad, salud, crecimiento e impulso, al estilo de ProPicks, con su historial.</p></a>
     <a class="card" href="#/inversores"><h3>Grandes inversores</h3><p class="muted">Carteras y movimientos trimestrales de Buffett, Ackman, Burry, Li Lu, Terry Smith y más.</p></a>
     <a class="card" href="#/ayuda"><h3>Glosario</h3><p class="muted">Qué significa cada métrica y cómo se calcula.</p></a>
   </div>`;
@@ -581,6 +583,7 @@ function tabSummary(el, M, R, LR) {
       ${tile('Crec. BPA 5 años', pct(epsC5) + '/año', 'epsg')}
       ${tile('Crec. FCF 5 años', pct(fcfC5) + '/año')}
       ${(() => { if (!d.insiders) return ''; const v = insiderVerdict(d.insiders); return `<a class="tile" href="#/c/${encodeURIComponent(d.ticker)}/directivos" style="color:inherit"><div class="k">Directivos (12 meses)${help('Compras y ventas en bolsa de directivos y consejeros. Detalle en la pestaña «Directivos».')}</div><div class="v"><span class="badge ${v.cls}">${esc(v.text)}</span></div></a>`; })()}
+      ${(() => { const k = d.pick; if (!k || !isNum(k.score)) return ''; return `<a class="tile" href="#/selecciones/${esc(k.strat)}" style="color:inherit"><div class="k">Nota de selección${help('Nota de 0 a 100 del modelo de «Selecciones del mes»: media de valor, calidad, salud financiera, crecimiento e impulso frente a las demás empresas de su grupo. Las 20 mejores forman la lista del mes.')}</div><div class="v">${fmt(k.score, 0)} <span class="small">puesto ${k.rank} de ${k.of}</span></div></a>`; })()}
       ${(() => { const T = d.tech; if (!T) return ''; const u = `#/c/${encodeURIComponent(d.ticker)}/tecnico`; return `<a class="tile" href="${u}" style="color:inherit"><div class="k">RSI (14 sesiones)${help(DEF.rsi)}</div><div class="v">${fmt(T.rsi, 0)} ${rsiBadge(T.rsi)}</div></a><a class="tile" href="${u}" style="color:inherit"><div class="k">ADX (14 sesiones)${help(DEF.adx)}</div><div class="v">${fmt(T.adx, 0)} <span class="small">${esc(adxText(T.adx, T.pdi, T.mdi))}</span></div></a>`; })()}
       ${(() => { const P = predictability(M, R); return `<div class="tile"><div class="k">Predecibilidad${help('Índice de 0 a 100 que mide lo constantes que han sido las ventas, los márgenes y el ROIC en los últimos 10 años. Detalle en la pestaña «Proyección y rentabilidad».')}</div><div class="v">${isNum(P.score) ? fmt(P.score, 0) : '–'} ${levelBadge(P.score)}</div></div>`; })()}
     </div>
@@ -1677,14 +1680,14 @@ async function screener() {
   const COLS = [
     ['t', 'Ticker'], ['n', 'Empresa'], ['mc', 'Capitaliz.', v => big(v)], ['pe', 'PER', mult], ['pfcf', 'P/FCF', mult], ['evebit', 'EV/EBIT', mult],
     ['om', 'Marg. oper.', pct], ['roce', 'ROCE', pct], ['roe', 'ROE', pct], ['g5', 'Crec. ventas 5a', pct], ['de', 'Deuda/Patr.', mult], ['dy', 'Rent. div.', pct], ['h', 'Inversores', v => v || ''],
-    ['rsi', 'RSI', v => isNum(v) ? fmt(v, 0) + (v > 70 ? ' ▲' : v < 30 ? ' ▼' : '') : '–'], ['adx', 'ADX', v => isNum(v) ? fmt(v, 0) : '–']
+    ['rsi', 'RSI', v => isNum(v) ? fmt(v, 0) + (v > 70 ? ' ▲' : v < 30 ? ' ▼' : '') : '–'], ['adx', 'ADX', v => isNum(v) ? fmt(v, 0) : '–'], ['ps', 'Nota selec.', v => isNum(v) ? fmt(v, 0) : '–']
   ];
   const FIL = [
     ['q', 'Nombre o ticker', 'text'], ['sector', 'Sector', 'sector'], ['mcMin', 'Capitalización mín. (mil M $)', 'number'],
     ['peMax', 'PER máx.', 'number'], ['pfcfMax', 'P/FCF máx.', 'number'], ['evebitMax', 'EV/EBIT máx.', 'number'],
     ['omMin', 'Margen operativo mín. (%)', 'number'], ['roceMin', 'ROCE mín. (%)', 'number'], ['roeMin', 'ROE mín. (%)', 'number'],
     ['g5Min', 'Crec. ventas 5a mín. (%)', 'number'], ['deMax', 'Deuda/Patrimonio máx.', 'number'], ['dyMin', 'Rent. dividendo mín. (%)', 'number'], ['hMin', 'Nº grandes inversores mín.', 'number'],
-    ['rsiMin', 'RSI mín.', 'number'], ['rsiMax', 'RSI máx.', 'number'], ['adxMin', 'ADX mín.', 'number']
+    ['rsiMin', 'RSI mín.', 'number'], ['rsiMax', 'RSI máx.', 'number'], ['adxMin', 'ADX mín.', 'number'], ['psMin', 'Nota de selección mín.', 'number']
   ];
   let sort = saved.sort || ['mc', -1], page = 0;
   app.innerHTML = `<h1>Buscador de acciones</h1>
@@ -1707,7 +1710,7 @@ async function screener() {
     const lim = [['mc', num('mcMin') !== null ? num('mcMin') * 1e9 : null, 1], ['pe', num('peMax'), -1], ['pfcf', num('pfcfMax'), -1], ['evebit', num('evebitMax'), -1],
       ['om', num('omMin') !== null ? num('omMin') / 100 : null, 1], ['roce', num('roceMin') !== null ? num('roceMin') / 100 : null, 1], ['roe', num('roeMin') !== null ? num('roeMin') / 100 : null, 1],
       ['g5', num('g5Min') !== null ? num('g5Min') / 100 : null, 1], ['de', num('deMax'), -1], ['dy', num('dyMin') !== null ? num('dyMin') / 100 : null, 1], ['h', num('hMin'), 1],
-      ['rsi', num('rsiMin'), 1], ['rsi', num('rsiMax'), -1], ['adx', num('adxMin'), 1]].filter(x => x[1] !== null && !isNaN(x[1]));
+      ['rsi', num('rsiMin'), 1], ['rsi', num('rsiMax'), -1], ['adx', num('adxMin'), 1], ['ps', num('psMin'), 1]].filter(x => x[1] !== null && !isNaN(x[1]));
     filtered = rows.filter(r => {
       if (q && !(r.t.includes(q) || r.n.toUpperCase().includes(q))) return false;
       if (F.sector && r.s !== F.sector) return false;
@@ -1732,6 +1735,105 @@ async function screener() {
   $('#next').addEventListener('click', () => { if ((page + 1) * PER < filtered.length) { page++; draw(); } });
   $('#clr').addEventListener('click', () => { app.querySelectorAll('[data-f]').forEach(i => (i.value = '')); apply(); });
   apply();
+}
+
+// ---------------------------------------------------------------- selecciones mensuales (estilo ProPicks)
+const PILLAR_ES = { valor: 'Valor', calidad: 'Calidad', salud: 'Salud financiera', crecimiento: 'Crecimiento', impulso: 'Impulso' };
+const PILLAR_HELP = {
+  valor: 'Valor: lo barata que está frente a lo que gana. Rentabilidad del beneficio operativo sobre el valor de empresa (EBIT/EV) y del flujo de caja libre sobre la capitalización.',
+  calidad: 'Calidad: lo rentable que es el negocio. ROCE (beneficio operativo / capital empleado) y beneficio bruto / activos totales.',
+  salud: 'Salud financiera: deuda neta / EBITDA (menos es mejor; con caja neta, la mejor nota) y cobertura de intereses (beneficio operativo / intereses).',
+  crecimiento: 'Crecimiento: crecimiento anual de las ventas y del beneficio operativo en los últimos 3 ejercicios.',
+  impulso: 'Impulso: lo que ha subido la acción en los últimos 12 meses sin contar el último (las acciones que suben tienden a seguir subiendo unos meses).'
+};
+const MONTH_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const monthName = ym => ym ? MONTH_ES[+ym.slice(5, 7) - 1] + ' de ' + ym.slice(0, 4) : '';
+const signPct = (v, d = 1) => isNum(v) ? `<span class="${v >= 0 ? 'good' : 'bad'}">${v >= 0 ? '+' : ''}${pct(v, d)}</span>` : '–';
+function pillarBars(p) {
+  if (!p) return '<span class="muted small">sin datos hoy</span>';
+  return `<div class="pbars">${Object.keys(PILLAR_ES).map(k => `<span title="${esc(PILLAR_ES[k])}: ${p[k]} de 100"><i style="height:${clamp(p[k], 3, 100)}%"></i></span>`).join('')}</div>`;
+}
+function tStatText(t) {
+  if (!isNum(t)) return '';
+  const a = Math.abs(t);
+  if (a < 1) return 'La diferencia con el universo es tan pequeña frente a cuánto varía de un mes a otro que <b>no se distingue de la suerte</b>.';
+  if (a < 2) return 'La diferencia con el universo <b>podría ser suerte</b>: con estos datos no se puede descartar (haría falta un «t» de 2 o más).';
+  return t > 0 ? 'La ventaja sobre el universo es <b>estadísticamente sólida</b> en la simulación (t ≥ 2), pero recuerda que una simulación siempre es más optimista que la realidad.'
+    : 'La estrategia ha ido <b>claramente peor</b> que el universo en la simulación.';
+}
+
+async function picksPage(which) {
+  let P;
+  try { P = await getJSON('picks.json'); } catch (e) {
+    app.innerHTML = `<h1>Selecciones del mes</h1><div class="note">Todavía no hay selecciones calculadas. Aparecerán tras la próxima actualización de datos.</div>`;
+    return;
+  }
+  const keys = Object.keys(P.strategies);
+  const key = keys.includes(which) ? which : keys[0];
+  const S = P.strategies[key];
+  const bt = S.backtest || {}, st = bt.stats, LP = S.livePerf || { months: [] };
+  app.innerHTML = `<h1>Selecciones del mes <span class="muted small">(al estilo de ProPicks)</span></h1>
+  <div class="info">Cada mes se puntúan todas las empresas de un grupo con <b>cinco pilares</b> (valor, calidad, salud financiera, crecimiento e impulso) y se eligen las <b>${P.nPicks} mejores</b>, a partes iguales y con un máximo de ${P.maxSector} por sector. La lista se congela el primer día del mes y se revisa al mes siguiente. Es una <b>regla fija y transparente</b>, no una predicción: puede ir peor que el índice durante años. <a href="#/guia">Cómo funciona y sus límites</a>.</div>
+  <div class="tabs">${keys.map(k => `<button data-k="${k}" class="${k === key ? 'active' : ''}">${esc(P.strategies[k].name)}</button>`).join('')}</div>
+  <p class="muted">${esc(S.desc)} Universo de hoy: ${nf(0).format(S.universe)} empresas (sin bancos, aseguradoras ni inmobiliarias cotizadas, para las que estas métricas no sirven). Se compara con el ${esc(S.benchName)}.</p>
+
+  <div class="card"><h2>Lista de ${esc(monthName(S.month))} <span class="muted small">(congelada el ${esc(S.since)})</span></h2>
+    <div class="tbl-wrap"><table class="picks"><thead><tr><th>Empresa</th><th>Sector</th><th>Nota hoy${help('Media de los cinco pilares, de 0 a 100. Es un percentil: 80 significa que la empresa supera al 80 % del universo en la media de los pilares.')}</th>
+    <th>Pilares${help('Barras de izquierda a derecha: valor, calidad, salud financiera, crecimiento e impulso (0-100). Pasa el ratón por encima para ver cada nota.')}</th>
+    <th>EBIT/EV</th><th>ROCE</th><th>Deuda neta/EBITDA</th><th>Crec. ventas 3a</th><th>Impulso 12m</th><th>Precio de entrada</th><th>Precio hoy</th><th>Desde la entrada</th></tr></thead><tbody>
+    ${S.picks.map(x => { const m = x.m || {}; return `<tr class="clickable" data-t="${esc(x.t)}"><td><a href="#/c/${encodeURIComponent(x.t)}">${esc(x.t)}</a> <span class="small muted">${esc((x.n || '').slice(0, 28))}</span></td>
+      <td class="small">${esc((x.s || '').slice(0, 30))}</td><td><b>${fmt(x.score, 0)}</b></td><td>${pillarBars(x.p)}</td>
+      <td>${pct(m.ey)}</td><td>${pct(m.roce)}</td><td>${isNum(m.ndebitda) ? (m.ndebitda <= 0 ? 'caja neta' : m.ndebitda > 50 ? 'EBITDA < 0' : mult(m.ndebitda)) : '–'}</td><td>${pct(m.g3)}</td><td>${pct(m.mom)}</td>
+      <td>${fmt(x.entry)} $</td><td>${fmt(x.price)} $</td><td>${isNum(x.entry) && isNum(x.price) ? signPct(x.price / x.entry - 1) : '–'}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <p class="small muted">Precios en dólares sin dividendos. Las métricas son las del último informe anual. Que una empresa esté en la lista no es una recomendación: revisa su ficha (predecibilidad, proyección y DCF) antes de decidir.</p></div>
+
+  <div class="card"><h2>Resultado real <span class="muted small">(listas congeladas, sin retoques)</span></h2>
+    ${LP.months.length <= 1 ? `<p>El historial real empezó en <b>${esc(monthName(LP.months[0] && LP.months[0].month))}</b>. Cada mes se añadirá una fila con lo que ha hecho la lista frente al índice. Esta es la única prueba de verdad: la simulación de abajo se hace a toro pasado.</p>` : ''}
+    <div class="tbl-wrap"><table><thead><tr><th>Mes</th><th>Selección</th><th>${esc(S.benchName)}</th><th>Diferencia</th></tr></thead><tbody>
+    ${LP.months.map(r => `<tr><td>${esc(monthName(r.month))}${r.open ? ' <span class="badge new">en curso</span>' : ''}</td><td>${signPct(r.r)}</td><td>${signPct(r.b)}</td><td>${signPct(r.r - r.b)}</td></tr>`).join('')}
+    <tr class="section"><td>Total</td><td>${signPct(LP.total)}</td><td>${signPct(LP.bench)}</td><td>${signPct(LP.total - LP.bench)}</td></tr></tbody></table></div></div>
+
+  ${st ? `<div class="card"><h2>Simulación de los últimos ${fmt(st.months / 12, 0)} años <span class="muted small">(backtest)</span></h2>
+    <div class="note"><b>Cuidado con esta parte.</b> Simula qué habría pasado aplicando la regla cada mes con los datos que se conocían entonces. Pero solo incluye las empresas que <b>siguen cotizando hoy</b>: las que quebraron o desaparecieron no están, y eso infla los resultados. Por eso la comparación justa es con <b>«todo el universo a partes iguales»</b>, que tiene el mismo sesgo. Resultados pasados no garantizan los futuros.</div>
+    <div class="result">
+      <div class="box hl"><div class="small muted">Selección</div><div class="v">${signPct(st.cagr)}</div><div class="small">al año (${signPct(st.total, 0)} en total)</div></div>
+      <div class="box"><div class="small muted">Universo a partes iguales</div><div class="v">${signPct(st.univ)}</div><div class="small">al año (${signPct(st.univTotal, 0)})</div></div>
+      <div class="box"><div class="small muted">${esc(S.benchName)}</div><div class="v">${signPct(st.bench)}</div><div class="small">al año (${signPct(st.benchTotal, 0)})</div></div>
+      <div class="box"><div class="small muted">Peor caída desde máximos</div><div class="v bad">${pct(st.maxdd, 0)}</div><div class="small">volatilidad ${pct(st.vol, 0)} al año</div></div>
+    </div>
+    <div class="chart-box"><canvas id="chpk"></canvas></div>
+    <h3 style="margin-top:1rem">¿Cuánta incertidumbre hay?</h3>
+    <ul>
+      <li>Bate al ${esc(S.benchName)} en el <b>${pct(st.beatBench, 0)}</b> de los meses y al universo en el <b>${pct(st.beatUniv, 0)}</b>. Es decir: incluso si funciona, habrá muchos meses peores.</li>
+      <li>Ventaja media sobre el universo: <b>${signPct(st.excessYear)}</b> al año, pero con una oscilación típica de <b>±${pct(st.excessSdYear, 0)}</b>. En un año cualquiera, la diferencia podría ir de ${signPct(st.excessYear - 2 * st.excessSdYear, 0)} a ${signPct(st.excessYear + 2 * st.excessSdYear, 0)} (95 % de las veces).</li>
+      <li>Prueba estadística (t = ${fmt(st.t, 1)}): ${tStatText(st.t)}</li>
+      <li>Rotación: cada mes cambia de media el <b>${pct(st.turnover, 0)}</b> de la lista. Se descuenta un ${pct(P.cost, 1)} por cada compra y venta; no se descuentan impuestos.</li>
+    </ul>
+    <div class="tbl-wrap"><table><thead><tr><th>Año</th><th>Selección</th><th>Universo</th><th>${esc(S.benchName)}</th><th>Selección − índice</th></tr></thead><tbody>
+    ${bt.years.map(y => `<tr><td>${esc(y.y)}${y.n < 12 ? ` <span class="small muted">(${y.n} meses)</span>` : ''}</td><td>${signPct(y.r)}</td><td>${signPct(y.u)}</td><td>${signPct(y.b)}</td><td>${signPct(y.r - y.b)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <details style="margin-top:.6rem"><summary>Listas de cada mes de la simulación</summary>
+    <div class="small">${bt.months.slice().reverse().map(m => `<p><b>${esc(m.m)}</b> (${signPct(m.r)} vs ${signPct(m.b)}): ${m.picks.map(t => `<a href="#/c/${encodeURIComponent(t)}">${esc(t)}</a>`).join(', ')}</p>`).join('')}</div></details>
+  </div>` : ''}
+
+  <div class="card"><details><summary><b>Ranking de hoy</b> <span class="muted small">(primeras 60 del universo)</span></summary>
+    <p class="small muted">La nota se recalcula cada día con los precios nuevos, pero la lista oficial solo cambia a principios de mes. Las marcadas con ✓ están en la lista de este mes.</p>
+    <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Empresa</th><th>Nota</th>${Object.keys(PILLAR_ES).map(k => `<th>${PILLAR_ES[k]}${help(PILLAR_HELP[k])}</th>`).join('')}</tr></thead><tbody>
+    ${S.ranking.map((r, i) => `<tr class="clickable" data-t="${esc(r.t)}"><td>${i + 1}</td><td style="text-align:left"><a href="#/c/${encodeURIComponent(r.t)}">${esc(r.t)}</a>${r.in ? ' ✓' : ''}</td><td><b>${fmt(r.score, 0)}</b></td>${Object.keys(PILLAR_ES).map(k => `<td>${fmt(r.p[k], 0)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div></details></div>`;
+  app.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => { location.hash = '#/selecciones/' + b.dataset.k; }));
+  app.querySelectorAll('tr[data-t]').forEach(tr => tr.addEventListener('click', e => { if (e.target.tagName !== 'A') location.hash = '#/c/' + encodeURIComponent(tr.dataset.t); }));
+  if (st && bt.months.length) {
+    const C = COLORS();
+    const grow = k => { let v = 100; return [100, ...bt.months.map(m => (v *= 1 + m[k]))]; };
+    const labels = [bt.months[0] ? 'inicio' : '', ...bt.months.map(m => m.m)];
+    chart($('#chpk'), { type: 'line', data: { labels, datasets: [
+      { label: 'Selección', data: grow('r'), borderColor: C[0], backgroundColor: C[0], pointRadius: 0, tension: .1 },
+      { label: 'Universo a partes iguales', data: grow('u'), borderColor: C[2], backgroundColor: C[2], pointRadius: 0, tension: .1 },
+      { label: S.benchName, data: grow('b'), borderColor: C[3], backgroundColor: C[3], pointRadius: 0, tension: .1, borderDash: [5, 4] }] },
+      options: { scales: { y: { type: 'logarithmic', title: { display: true, text: '100 invertidos (escala logarítmica)' } }, x: { ticks: { maxTicksLimit: 10 } } } } });
+  }
 }
 
 // ---------------------------------------------------------------- glosario
@@ -1878,6 +1980,37 @@ function guide() {
   <p>El ADX de 14 sesiones mide la <b>fuerza</b> de la tendencia, sea al alza o a la baja. Por debajo de 20 el precio va de lado; entre 20 y 25 la tendencia es débil; por encima de 25, fuerte; por encima de 40, muy fuerte. La <b>dirección</b> la dan +DI (fuerza de las subidas) y −DI (fuerza de las bajadas): si +DI está por encima de −DI, la tendencia es alcista.</p>
   <p><b>Cómo se combinan:</b> con ADX alto, el RSI puede quedarse en sobrecompra (o sobreventa) durante semanas, así que la señal pierde valor. Con ADX bajo, los extremos del RSI suelen corregirse antes. Una idea razonable para un inversor a largo plazo: si una empresa de calidad está a buen precio según la proyección y el DCF, y además el RSI está por debajo de 30, puede ser buen momento para empezar a comprar.</p>
   <p class="small muted">Los indicadores se calculan con los precios diarios del último año (Yahoo Finance) con el método original de Wilder, el mismo que usan TradingView o Investing, así que deberían coincidir con lo que ves allí salvo por el día de cierre. En el <a href="#/screener">buscador</a> puedes filtrar por RSI y ADX.</p></div>
+
+  <div class="card"><h2>Selecciones del mes: cómo funcionan y cuánto fiarse</h2>
+  <p>InvestingPro vende un servicio llamado <b>ProPicks</b>: varias carteras de 10 a 20 acciones («Beat the S&P 500», «Tech Titans», «Top Value Stocks», «Best of Buffett», «Dominate the Dow», «Mid-Cap Movers»…) que un modelo de inteligencia artificial elige y revisa <b>una vez al mes</b>. Según Investing.com, el modelo mira más de 50 métricas financieras con 25 años de historia y cada cartera se lleva <b>a partes iguales</b>. No publican la fórmula: es una caja negra. Los resultados que anuncian (por ejemplo, «Tech Titans» +85 % en su primer año, de noviembre de 2023 a octubre de 2024) los calculan ellos mismos, en una época muy buena para la bolsa y sobre todo para la tecnología, y sin auditor independiente.</p>
+  <p>La página <a href="#/selecciones">Selecciones</a> hace algo parecido, pero con una <b>regla sencilla y a la vista</b>, para que sepas exactamente por qué entra cada empresa.</p>
+  <h3>Paso 1: el grupo de empresas</h3>
+  <ul><li><b>Grandes empresas</b>: las 500 de mayor capitalización (se parece al S&P 500). Se compara con el ETF SPY.</li>
+  <li><b>Empresas medianas</b>: de 2.000 a 10.000 millones de dólares. Se compara con el ETF IJH (S&P MidCap 400).</li></ul>
+  <p>Se quitan bancos, aseguradoras e inmobiliarias cotizadas (REIT), porque en ellas el beneficio operativo, el ROCE o la deuda significan otra cosa.</p>
+  <h3>Paso 2: cinco pilares</h3>
+  <p>Son los «factores» que más estudios académicos han encontrado detrás de las acciones que baten al mercado a largo plazo:</p>
+  <ol><li><b>Valor</b> (¿está barata?): EBIT / valor de empresa y flujo de caja libre / capitalización. Es lo inverso del EV/EBIT y del P/FCF: cuanto más alto, más barata.</li>
+  <li><b>Calidad</b> (¿es buen negocio?): ROCE y beneficio bruto / activos.</li>
+  <li><b>Salud financiera</b> (¿aguanta una crisis?): deuda neta / EBITDA (menos es mejor) y cobertura de intereses.</li>
+  <li><b>Crecimiento</b>: crecimiento anual de ventas y de beneficio operativo en 3 años.</li>
+  <li><b>Impulso</b>: lo que ha subido en 12 meses sin contar el último. Las acciones que más han subido tienden a seguir haciéndolo unos meses (y se salta el último mes porque a muy corto plazo pasa lo contrario).</li></ol>
+  <h3>Paso 3: notas de 0 a 100</h3>
+  <p>Cada métrica se convierte en un <b>percentil</b> dentro del grupo: si una empresa tiene un ROCE mejor que el 90 % de las demás, su nota en ROCE es 90. La nota de cada pilar es la media de sus métricas y la <b>nota final</b>, la media de los cinco pilares. Así ninguna métrica pesa más por tener números más grandes, y una empresa necesita ser buena en varias cosas a la vez.</p>
+  <p><b>Ejemplo:</b> una empresa con valor 70, calidad 90, salud 80, crecimiento 60 e impulso 75 tiene una nota de (70 + 90 + 80 + 60 + 75) / 5 = <b>75</b>. Otra muy barata (valor 98) pero mala en todo lo demás (30, 20, 25, 40) saca 43: lo barato a veces es barato por algo.</p>
+  <h3>Paso 4: la lista del mes</h3>
+  <p>Se cogen las <b>20 mejores notas</b>, con un máximo de 3 del mismo sector para no apostarlo todo a una sola industria, y se invierte lo mismo en cada una. La lista se congela el primer día del mes en que se actualizan los datos y no se toca hasta el mes siguiente, aunque las notas cambien cada día con los precios.</p>
+  <h3>Cómo se mide el resultado</h3>
+  <ul><li><b>Resultado real</b>: cada lista congelada se guarda y se mide su rentabilidad hasta el mes siguiente, frente al índice. Es la única prueba honesta, pero empieza ahora y necesita años para decir algo.</li>
+  <li><b>Simulación (backtest)</b>: aplica la misma regla en cada mes de los últimos ~9 años, usando solo los informes anuales que ya se habían publicado (4 meses después del cierre del ejercicio). Descuenta un 0,1 % por cada compra y venta. No incluye dividendos (el índice tampoco, para que sea comparable).</li></ul>
+  <h3>Los límites, con sinceridad</h3>
+  <ul><li><b>Sesgo de supervivencia.</b> La web solo tiene las empresas que cotizan hoy. En la simulación faltan las que quebraron o fueron compradas, así que parece que acertar era más fácil. Por eso se muestra también <b>«todo el universo a partes iguales»</b>: tiene el mismo sesgo, y si la selección no le gana, el modelo no está aportando nada.</li>
+  <li><b>Capitalización aproximada</b> en el pasado: precio de entonces × acciones de hoy. En empresas que han recomprado o emitido muchas acciones, la valoración antigua sale algo distorsionada.</li>
+  <li><b>Probar muchas reglas hasta que una sale bien</b> es fácil a toro pasado. Aquí no se han ajustado los pesos para que el resultado salga bonito: son los cinco pilares a partes iguales, como dicen los estudios, y por eso la simulación puede salir peor que el índice.</li>
+  <li><b>Los factores pasan rachas malas largas.</b> El valor, por ejemplo, fue peor que el mercado casi todos los años entre 2017 y 2020. Si no vas a aguantar varios años peor que el índice, esta estrategia no es para ti.</li>
+  <li><b>Incertidumbre.</b> La página da el porcentaje de meses que bate al índice, la oscilación típica de la ventaja y un número «t»: por debajo de 2, la diferencia con el universo podría ser pura suerte.</li>
+  <li>No se cuentan impuestos: vender cada mes genera plusvalías que en España tributan al venderlas.</li></ul>
+  <p><b>Cómo usarla:</b> como lista de ideas, no como orden de compra. Si una empresa de la lista te interesa, abre su ficha y pasa la «lista rápida antes de comprar» de abajo: predecibilidad, deuda, proyección y DCF. En cada ficha verás también su <b>nota de selección</b>, y en el <a href="#/screener">buscador</a> puedes filtrar u ordenar por ella.</p></div>
 
   <div class="card"><h2>Errores típicos</h2>
   <ul><li>Usar el crecimiento de los mejores años como si fuera a repetirse siempre.</li>

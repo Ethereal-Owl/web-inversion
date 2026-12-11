@@ -134,3 +134,9 @@ inv = {"cik": 1, "manager": "Inversor Ficticio A", "style": "Demo", "fund": "FIC
 (out / "investors" / "index.json").write_text(json.dumps([{"cik": 1, "manager": "Inversor Ficticio A", "fund": "FICTICIO CAPITAL LLC", "style": "Demo",
                                                           "period": "2025-09-30", "total": 1e10, "positions": 3, "top": ["DEMO", "LENTA"]}]))
 print("demo ok", out)
+
+# Selecciones mensuales con un universo ficticio (las mismas empresas que en tests/test_picks.py)
+import picks as pk  # noqa: E402
+import test_picks as tp  # noqa: E402
+pout, _ = pk.build(tp.universe(), tp.bench(), None, today=dt.date.today().isoformat())
+(out / "picks.json").write_text(json.dumps(pout))
