@@ -265,6 +265,25 @@ def ttm_value(per, annual: dict):
     return annual[last_end], last_end
 
 
+def facts_overview(fj):
+    """Resumen corto de un companyfacts para el diagnóstico: taxonomías, nº de conceptos y formularios."""
+    try:
+        facts = fj.get("facts", {})
+        forms = {}
+        for tax, tags in facts.items():
+            for node in tags.values():
+                for vals in node.get("units", {}).values():
+                    for e in vals:
+                        forms[e.get("form", "?")] = forms.get(e.get("form", "?"), 0) + 1
+        top = sorted(forms.items(), key=lambda x: -x[1])[:6]
+        gaap = facts.get(G, {})
+        rev = {tag: len(sum(gaap.get(tag, {}).get("units", {}).values(), [])) for _, tag in DURATION["revenue"]
+               if tag in gaap}
+        return f"[taxonomías {list(facts)} | conceptos {sum(len(v) for v in facts.values())} | formularios {top} | ingresos {rev}]"
+    except Exception as e:
+        return f"[sin resumen: {e}]"
+
+
 def extract_company(facts_json):
     facts = facts_json.get("facts", {})
     currency = detect_currency(facts)
@@ -920,19 +939,32 @@ def main():
         by_cik.setdefault(t["cik"], []).append(t)
     print(f"  {len(tickers)} tickers, {len(by_cik)} empresas")
 
+    # Diagnóstico de empresas que deberían estar (en dic. 2026 faltaba Exxon sin ningún aviso)
+    watch = {"XOM": None, "CVX": None, "V": None, "JNJ": None}
+    for t in load_tickers() if (args.limit or args.tickers) else tickers:
+        if t["ticker"] in watch:
+            watch[t["ticker"]] = t["cik"]
+    why = {}  # cik -> motivo por el que no tiene fundamentales
+
     print("2/6 Fundamentales (SEC companyfacts)")
     fundamentals = {}
     small = len(by_cik) <= 200
     if small:
         for cik in by_cik:
             r = sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
-            if r is not None:
-                try:
-                    f = extract_company(r.json())
-                    if f:
-                        fundamentals[cik] = f
-                except Exception as e:
-                    print(f"  error CIK {cik}: {e}", file=sys.stderr)
+            if r is None:
+                why[cik] = "la API de la SEC no la devuelve"
+                continue
+            fj = r.json()
+            try:
+                f = extract_company(fj)
+                if f:
+                    fundamentals[cik] = f
+                else:
+                    why[cik] = "sin ingresos/beneficio/flujo anuales " + facts_overview(fj)
+            except Exception as e:
+                why[cik] = f"error {type(e).__name__}: {e}"
+                print(f"  error CIK {cik}: {e}", file=sys.stderr)
     else:
         p = download("https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip", CACHE / "companyfacts.zip")
         missing = []
@@ -943,11 +975,16 @@ def main():
                 if name not in names:
                     missing.append(cik)
                     continue
+                fj = None
                 try:
-                    f = extract_company(json.loads(z.read(name)))
+                    fj = json.loads(z.read(name))
+                    f = extract_company(fj)
                     if f:
                         fundamentals[cik] = f
+                    else:
+                        why[cik] = "sin ingresos/beneficio/flujo anuales " + facts_overview(fj)
                 except Exception as e:
+                    why[cik] = f"error {type(e).__name__}: {e} " + (facts_overview(fj) if fj else "")
                     print(f"  error CIK {cik}: {e}", file=sys.stderr)
                 if n % 1000 == 0:
                     print(f"  {n}/{len(by_cik)}")
@@ -958,14 +995,31 @@ def main():
         for cik in missing[:args.facts_api_max]:
             r = sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json", tries=2)
             if r is None:
+                why[cik] = "no está en el fichero masivo ni en la API"
                 continue
             try:
                 f = extract_company(r.json())
                 if f:
                     fundamentals[cik] = f
+                    why.pop(cik, None)
+                else:
+                    why[cik] = "API: sin ingresos/beneficio/flujo anuales " + facts_overview(r.json())
             except Exception as e:
+                why[cik] = f"API: error {type(e).__name__}: {e}"
                 print(f"  error CIK {cik}: {e}", file=sys.stderr)
+        for cik in missing[args.facts_api_max:]:
+            why.setdefault(cik, "no está en el fichero masivo (fuera del tope de la API)")
     print(f"  {len(fundamentals)} empresas con fundamentales")
+    errs = [w for w in why.values() if w.startswith(("error", "API: error"))]
+    print(f"DIAGNÓSTICO errores al procesar: {len(errs)}" + (f" (p. ej. {errs[0][:200]})" if errs else ""))
+    for tk, cik in watch.items():
+        if cik is None:
+            print(f"DIAGNÓSTICO {tk}: no está en la lista de tickers de la SEC")
+        elif cik in fundamentals:
+            f = fundamentals[cik]
+            print(f"DIAGNÓSTICO {tk} (CIK {cik}): OK, ejercicios {f['years'][0]}..{f['years'][-1]}, ttm {f.get('ttmEnd')}")
+        else:
+            print(f"DIAGNÓSTICO {tk} (CIK {cik}): SIN DATOS: {why.get(cik, 'no se procesó (¿no está en el lote?)')}"[:600])
 
     print("3/6 Sectores")
     sic = load_sic(list(fundamentals)) if not small else {}

@@ -62,6 +62,7 @@ jobs:
         if: always()
         run: |
           grep -A3 -E "^Selecciones|^  (grandes|medianas):" build.log | head -20 || true
+          grep -E "^DIAGNÓSTICO|no están en el fichero masivo|empresas con fundamentales" build.log | head -20 || true
           grep -E "^[0-9]/6|directivos|formularios|trimestres|Listo|Traceback|Error" build.log | grep -v "^  SEC 404" | tail -40 || true
           python - <<'PY'
           import json, pathlib
