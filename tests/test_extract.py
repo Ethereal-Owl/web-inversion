@@ -94,7 +94,35 @@ def test_13f_parse():
     print("OK 13f")
 
 
+def test_proxy_and_stale_data():
+    """Casos reales de diciembre de 2026: Arista/Medtronic (DEF 14A sin escala), KLA (concepto
+    abandonado en 2009) y Visa/Mastercard (acciones de portada de 2010)."""
+    facts = make_facts()
+    g = facts["facts"]["us-gaap"]
+    # tabla «pago frente a rendimiento» de la junta: beneficio neto en miles sin escala, presentado después
+    g["NetIncomeLoss"]["units"]["USD"].append(dur(0.024, "2024-01-01", "2024-12-31", "DEF 14A", "2025-04-01"))
+    # beneficio operativo que la empresa dejó de publicar en 2016 (y antes no hay más)
+    g["OperatingIncomeLoss"] = {"units": {"USD": [dur(7, "2016-01-01", "2016-12-31")]}}
+    # acciones de portada antiguas (varias clases desde entonces) y acciones diluidas recientes
+    facts["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"] = [
+        {"end": "2010-01-27", "val": 3, "filed": "2010-02-01", "form": "10-Q"}]
+    g["WeightedAverageNumberOfDilutedSharesOutstanding"] = {"units": {"shares": [
+        dur(11, "2024-01-01", "2024-12-31"), dur(12, "2025-07-01", "2025-09-30", "10-Q", "2025-11-01", "Q3")]}}
+    f = bd.extract_company(facts)
+    assert f["annual"]["netIncome"][-1] == 24, f["annual"]["netIncome"]
+    assert "operatingIncome" not in f["ttm"], f["ttm"]
+    assert f["sharesOutstanding"] == 12 and f["sharesOutstandingDate"] == "2025-09-30"
+    m = bd.summary_metrics(f, {"price": 50})
+    assert m["mc"] == 600 and m["evebit"] is None, m
+    # Yahoo manda si la capitalización difiere más de un 15 %
+    m = bd.summary_metrics(f, {"price": 50}, yq={"mc": 2000, "price": 100})
+    assert m["mc"] == 1000 and m["mcs"] == "Yahoo", m
+    assert bd.PREFERRED_RE.search("WFC.PC") and not bd.PREFERRED_RE.search("BRK.B")
+    print("OK datos antiguos y DEF 14A")
+
+
 if __name__ == "__main__":
     test_extract()
     test_ifrs_currency()
     test_13f_parse()
+    test_proxy_and_stale_data()
