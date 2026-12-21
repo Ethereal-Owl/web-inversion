@@ -204,11 +204,20 @@ def detect_currency(facts):
     return max(counts, key=counts.get)
 
 
+# Solo informes financieros. Otros formularios repiten cifras contables con errores frecuentes:
+# p. ej. la tabla «pago frente a rendimiento» de las juntas (DEF 14A) etiqueta el beneficio neto
+# de 5 años y muchas empresas lo envían en miles sin la escala (Arista, Schwab, Medtronic...).
+FINANCIAL_FORMS = {"10-K", "10-K/A", "10-Q", "10-Q/A", "10-KT", "10-KT/A", "10-QT", "10-QT/A",
+                   "20-F", "20-F/A", "40-F", "40-F/A", "6-K", "6-K/A"}
+
+
 def best_by_period(entries, instant: bool):
     """{(start,end) o end: valor} quedándose con la presentación más reciente (reformulaciones)."""
     out = {}
     for e in entries:
         if "end" not in e or e.get("val") is None:
+            continue
+        if e.get("form") and e["form"] not in FINANCIAL_FORMS:
             continue
         if instant:
             k = e["end"]
@@ -261,6 +270,7 @@ def extract_company(facts_json):
     currency = detect_currency(facts)
     annual, ttm, ttm_end = {}, {}, {}
 
+    latest_dil = None  # acciones diluidas medias del periodo más reciente (trimestre o año)
     for key, concepts in DURATION.items():
         merged, best = {}, None
         for tax, tag in concepts:
@@ -271,6 +281,10 @@ def extract_company(facts_json):
             if not entries:
                 continue
             per = best_by_period(entries, instant=False)
+            if key == "sharesDiluted":
+                for (s_, e_), (v_, _, _) in per.items():
+                    if v_ and (_d(e_) - _d(s_)).days >= 80 and (latest_dil is None or e_ > latest_dil[1]):
+                        latest_dil = (v_, e_)
             ann = annual_durations(per)
             for k, v in ann.items():
                 merged.setdefault(k, v)
@@ -283,6 +297,13 @@ def extract_company(facts_json):
             annual[key] = merged
         if best is not None:
             ttm[key], ttm_end[key] = best
+
+    # Un concepto que la empresa dejó de usar hace años no vale como «últimos 12 meses»
+    # (antes se colaba, p. ej., el beneficio operativo de 2009 de KLA).
+    if ttm_end:
+        newest = max(ttm_end.values())
+        for k in [k for k, e in ttm_end.items() if (_d(newest) - _d(e)).days > 300]:
+            del ttm[k], ttm_end[k]
 
     instant_all = {}
     for key, concepts in INSTANT.items():
@@ -355,8 +376,23 @@ def extract_company(facts_json):
                 # dei puede venir partido por clases: sumamos las de la misma fecha
                 same = [x["val"] for x in u if x.get("end") == last["end"] and x.get("filed") == last.get("filed")]
                 so = (sum(same) if tax == "dei" else last["val"], last["end"])
+    # Las acciones de portada solo valen si son recientes: las empresas con varias clases (Visa,
+    # Mastercard, Berkshire, Comcast...) dejan de enviar el total sin clase y el último dato era de 2010.
+    ref = max([d for d in (max(ttm_end.values()) if ttm_end else None, latest_bs.get("_date")) if d] or [None])
+    if so and ref and (_d(ref) - _d(so[1])).days > 200:
+        so = None
+    if so is None and latest_dil and ref and (_d(ref) - _d(latest_dil[1])).days <= 200:
+        so = latest_dil
+    # ¿Empresa extranjera (20-F/40-F)? En EE. UU. cotiza casi siempre un ADR, que puede valer
+    # varias acciones ordinarias (o una fracción): su precio no casa con el número de acciones.
+    forms = set()
+    for tax, tag in DURATION["revenue"] + DURATION["netIncome"]:
+        for vals in facts.get(tax, {}).get(tag, {}).get("units", {}).values():
+            forms.update(e.get("form", "") for e in vals if e.get("end", "") >= years[-1])
+    foreign = bool(forms & {"20-F", "20-F/A", "40-F", "40-F/A"}) or currency != "USD"
     return {
         "currency": currency,
+        "foreignFiler": foreign,
         "years": years,
         "annual": rows,
         "ttm": {k: v for k, v in ttm.items()},
@@ -433,6 +469,46 @@ def get_prices(ticker):
     return yahoo_prices(ticker) or stooq_prices(ticker)
 
 
+def yahoo_market_caps(tickers, batch=150):
+    """{ticker: {"mc": capitalización en USD, "price": precio}} de Yahoo para contrastar la capitalización.
+
+    La SEC no da un número de acciones fiable en las empresas con varias clases (Visa, Mastercard,
+    Berkshire) ni en los ADR (TSMC, Toyota, Sony: una acción del ADR no es una acción ordinaria).
+    Si Yahoo no responde se devuelve {} y la web usa solo los datos de la SEC.
+    """
+    out = {}
+    try:
+        s = requests.Session()
+        s.headers["User-Agent"] = BROWSER_UA
+        s.get("https://fc.yahoo.com", timeout=20)
+        crumb = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=20).text.strip()
+        if not crumb or "<" in crumb or len(crumb) > 50:
+            print("  Yahoo: sin crumb, no se contrasta la capitalización", file=sys.stderr)
+            return {}
+        syms = {t.replace(".", "-"): t for t in tickers}
+        keys = list(syms)
+        for i in range(0, len(keys), batch):
+            part = keys[i:i + batch]
+            for attempt in range(3):
+                try:
+                    r = s.get("https://query2.finance.yahoo.com/v7/finance/quote",
+                              params={"symbols": ",".join(part), "crumb": crumb,
+                                      "fields": "marketCap,regularMarketPrice,quoteType,currency"}, timeout=30)
+                    if r.status_code == 429:
+                        time.sleep(5 * (attempt + 1))
+                        continue
+                    for q in (r.json().get("quoteResponse") or {}).get("result") or []:
+                        t = syms.get(q.get("symbol"))
+                        if t and q.get("marketCap") and q.get("regularMarketPrice") and q.get("currency") == "USD":
+                            out[t] = {"mc": q["marketCap"], "price": q["regularMarketPrice"]}
+                    break
+                except Exception:
+                    time.sleep(2)
+    except Exception as e:
+        print(f"  Yahoo capitalización: {e}", file=sys.stderr)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Métricas para el screener (la ficha calcula las suyas en el navegador)
 # ---------------------------------------------------------------------------
@@ -455,10 +531,22 @@ def _div(a, b):
         return None
 
 
-def summary_metrics(f, px, fxr=None):
+# Acciones preferentes (WFC.PC, F.PD), warrants, derechos y unidades
+PREFERRED_RE = re.compile(r"\.(P[A-Z]?|WS?|WT|U|UN|R|RT)$")
+
+
+def yahoo_mc_now(px, yq):
+    """Capitalización de Yahoo llevada al precio de nuestro cierre (puede ser de otro momento)."""
+    if not yq or not px or not px.get("price"):
+        return None
+    return yq["mc"] * px["price"] / yq["price"]
+
+
+def summary_metrics(f, px, fxr=None, yq=None):
     a = f["annual"]
     t = f["ttm"]
-    g = lambda k: t.get(k) if t.get(k) is not None else _last(a.get(k))
+    # dato de 12 meses o, si no hay, del último ejercicio (o el anterior), nunca de hace años
+    g = lambda k: t.get(k) if t.get(k) is not None else _last((a.get(k) or [])[-2:])
     rev, op, ni, cfo, capex = g("revenue"), g("operatingIncome"), g("netIncome"), g("cfo"), g("capex")
     fcf = cfo - (capex or 0) if cfo is not None else None
     bs = f["latestBalance"]
@@ -469,16 +557,33 @@ def summary_metrics(f, px, fxr=None):
         debt = bs["ltDebtTotal"] + (bs.get("stDebt") or 0)
     cash = (bs.get("cash") or 0) + (bs.get("shortInvestments") or 0)
     price = px.get("price") if px else None
-    shares = f.get("sharesOutstanding") or _last(a.get("sharesDiluted"))
+    shares = f.get("sharesOutstanding") or _last((a.get("sharesDiluted") or [])[-2:])
     # pasamos el precio (en USD) a la divisa de los estados financieros
     if f["currency"] != "USD":
         price = price / fxr if price and fxr else None
     mc = price * shares if price and shares else None
+    # contraste con Yahoo: si la capitalización difiere más de un 15 %, manda la de Yahoo
+    ymc, mc_src = yahoo_mc_now(px, yq), "SEC"
+    if ymc:
+        mc_usd0 = mc * fxr if mc and f["currency"] != "USD" and fxr else mc
+        if mc_usd0 is None or abs(mc_usd0 / ymc - 1) > 0.15:
+            mc = ymc if f["currency"] == "USD" else (ymc / fxr if fxr else None)
+            mc_src = "Yahoo"
+    elif f.get("foreignFiler"):
+        mc = None  # ADR sin contraste: mejor sin dato que con uno multiplicado por la proporción del ADR
     ev = mc + debt - cash if mc else None
     revs = [v for v in a.get("revenue", []) if v]
     g5 = None
     if len(revs) >= 6 and revs[-6] > 0 and revs[-1] > 0:
         g5 = (revs[-1] / revs[-6]) ** (1 / 5) - 1
+    # EBIT: si la empresa no publica «beneficio operativo», antes de impuestos + gastos financieros
+    if op is None and g("pretaxIncome") is not None and (g("grossProfit") or g("costOfRevenue")):
+        op = g("pretaxIncome") + (g("interestExpense") or 0)
+    # dividendos pagados; si no se publican, dividendo por acción del último ejercicio × acciones
+    divs = g("dividendsPaid")
+    dps = _last((a.get("dps") or [])[-1:])
+    if divs is None and not f.get("foreignFiler") and dps and mc and price:
+        divs = dps * mc / price
     r = lambda x, n=4: round(x, n) if x is not None and math.isfinite(x) else None
     mc_usd = mc * fxr if mc and f["currency"] != "USD" and fxr else mc
     return {
@@ -490,7 +595,7 @@ def summary_metrics(f, px, fxr=None):
         "roe": r(_div(ni, eq) if eq and eq > 0 else None),
         "roce": r(_div(op, (ta - cl)) if ta and cl and ta > cl else None),
         "de": r(_div(debt, eq) if eq and eq > 0 else None, 2),
-        "g5": r(g5), "dy": r(_div(abs(g("dividendsPaid") or 0), mc) if mc else None),
+        "g5": r(g5), "dy": r(_div(abs(divs or 0), mc) if mc else None), "mcs": mc_src,
     }
 
 
@@ -794,6 +899,8 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--skip-insiders", action="store_true")
     ap.add_argument("--skip-picks", action="store_true", help="no calcular las selecciones mensuales")
+    ap.add_argument("--facts-api-max", type=int, default=300,
+                    help="máximo de empresas que faltan en el fichero masivo y se piden una a una")
     ap.add_argument("--insider-max", type=int, default=10000,
                     help="máximo de formularios 4 recientes que se descargan en cada ejecución")
     args = ap.parse_args()
@@ -828,11 +935,13 @@ def main():
                     print(f"  error CIK {cik}: {e}", file=sys.stderr)
     else:
         p = download("https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip", CACHE / "companyfacts.zip")
+        missing = []
         with zipfile.ZipFile(p) as z:
             names = set(z.namelist())
             for n, cik in enumerate(by_cik):
                 name = f"CIK{cik:010d}.json"
                 if name not in names:
+                    missing.append(cik)
                     continue
                 try:
                     f = extract_company(json.loads(z.read(name)))
@@ -842,6 +951,20 @@ def main():
                     print(f"  error CIK {cik}: {e}", file=sys.stderr)
                 if n % 1000 == 0:
                     print(f"  {n}/{len(by_cik)}")
+        # Las que no vienen en el fichero masivo (en dic. 2026 faltaba Exxon) se piden una a una.
+        # La lista de la SEC va ordenada de mayor a menor, así que el tope deja fuera solo las pequeñas.
+        print(f"  {len(missing)} empresas no están en el fichero masivo: "
+              f"{', '.join(by_cik[c][0]['ticker'] for c in missing[:15])}...")
+        for cik in missing[:args.facts_api_max]:
+            r = sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json", tries=2)
+            if r is None:
+                continue
+            try:
+                f = extract_company(r.json())
+                if f:
+                    fundamentals[cik] = f
+            except Exception as e:
+                print(f"  error CIK {cik}: {e}", file=sys.stderr)
     print(f"  {len(fundamentals)} empresas con fundamentales")
 
     print("3/6 Sectores")
@@ -888,6 +1011,29 @@ def main():
             if v:
                 fx[ccy] = v
     print(f"  divisas: {fx}")
+
+    # Capitalización de Yahoo para contrastar el número de acciones de la SEC
+    yq = {} if args.skip_prices else yahoo_market_caps([t["ticker"] for t in tick_list if t["ticker"] in prices])
+    print(f"  Yahoo: capitalización de {len(yq)} empresas para contrastar")
+    tickers_per_cik = {}
+    for t in tick_list:
+        if not PREFERRED_RE.search(t["ticker"]):
+            tickers_per_cik.setdefault(t["cik"], []).append(t["ticker"])
+    fixed = 0
+    for t in tick_list:
+        f, px = fundamentals[t["cik"]], prices.get(t["ticker"])
+        ymc = yahoo_mc_now(px, yq.get(t["ticker"]))
+        # solo empresas de EE. UU. con una única acción cotizada: en las de varias clases (BRK.A/BRK.B)
+        # o los ADR el número de acciones de la ficha no se puede deducir de una sola cotización
+        if not ymc or f.get("foreignFiler") or f["currency"] != "USD" or tickers_per_cik.get(t["cik"]) != [t["ticker"]]:
+            continue
+        so = f.get("sharesOutstanding")
+        if not so or abs(so * px["price"] / ymc - 1) > 0.15:
+            f["sharesOutstanding"] = round(ymc / px["price"])
+            f["sharesOutstandingDate"] = px.get("date")
+            f["sharesSource"] = "Yahoo"
+            fixed += 1
+    print(f"  acciones corregidas con Yahoo: {fixed}")
 
     print("5/6 Grandes inversores (13F)")
     holders = {} if args.skip_13f else build_investors(load_tickers() if (args.limit or args.tickers) else tickers,
@@ -940,7 +1086,9 @@ def main():
         (OUT / "c" / f"{t['ticker']}.json").write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False,
                                                                  default=lambda o: None))
         index.append([t["ticker"], t["name"], t["exchange"]])
-        m = summary_metrics(f, px, fx.get(f["currency"]))
+        if PREFERRED_RE.search(t["ticker"]):
+            continue  # preferentes, warrants...: su precio no es el de la acción ordinaria
+        m = summary_metrics(f, px, fx.get(f["currency"]), yq.get(t["ticker"]))
         mcaps[t["ticker"]] = m.get("mc")
         tc = techs.get(t["ticker"]) or {}
         screener.append({"t": t["ticker"], "n": t["name"], "s": info.get("sic", ""), "c": f["currency"],
