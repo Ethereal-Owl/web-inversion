@@ -121,8 +121,20 @@ def test_proxy_and_stale_data():
     print("OK datos antiguos y DEF 14A")
 
 
+def test_predecessor_merge():
+    """Exxon (2026): CIK nuevo con solo un 10-Q; el histórico está en el CIK antiguo."""
+    old = make_facts()
+    new = {"facts": {"us-gaap": {"Revenues": {"units": {"USD": [
+        dur(95, "2025-01-01", "2025-09-30", "10-Q", "2025-11-05", "Q3")]}}}}}
+    assert bd.extract_company(new) is None and bd.possible_cik_change(new)
+    f = bd.extract_company(bd.merge_facts(new, [old]))
+    assert f["annual"]["revenue"][-1] == 190 and f["ttm"]["revenue"] == 205, f["ttm"]
+    print("OK predecesoras")
+
+
 if __name__ == "__main__":
     test_extract()
     test_ifrs_currency()
     test_13f_parse()
     test_proxy_and_stale_data()
+    test_predecessor_merge()

@@ -284,6 +284,35 @@ def facts_overview(fj):
         return f"[sin resumen: {e}]"
 
 
+# Empresas que cambiaron de CIK al cambiar de sede o crear una sociedad holding: la nueva aún no tiene
+# informes anuales y el histórico sigue en la antigua. {CIK nuevo: [CIK anteriores]}
+PREDECESSORS = {
+    2115436: [34088],  # Exxon Mobil: traslado de Nueva Jersey a Texas (2026)
+}
+
+
+def merge_facts(new, olds):
+    """Junta el companyfacts de la empresa nueva con los de sus predecesoras (gana lo presentado después)."""
+    out = {"facts": {}}
+    for fj in [*olds, new]:
+        for tax, tags in (fj or {}).get("facts", {}).items():
+            for tag, node in tags.items():
+                dst = out["facts"].setdefault(tax, {}).setdefault(tag, {"units": {}})
+                for unit, vals in node.get("units", {}).items():
+                    dst["units"].setdefault(unit, []).extend(vals)
+    return out
+
+
+def possible_cik_change(fj):
+    """¿Solo informes trimestrales y ningún anual? Suele ser un CIK nuevo tras un traslado de sede."""
+    forms = set()
+    for tags in fj.get("facts", {}).values():
+        for node in tags.values():
+            for vals in node.get("units", {}).values():
+                forms.update(e.get("form", "") for e in vals)
+    return "10-Q" in forms and not forms & {"10-K", "10-K/A", "20-F", "40-F", "10-KT"}
+
+
 def extract_company(facts_json):
     facts = facts_json.get("facts", {})
     currency = detect_currency(facts)
@@ -956,6 +985,9 @@ def main():
                 why[cik] = "la API de la SEC no la devuelve"
                 continue
             fj = r.json()
+            if cik in PREDECESSORS:
+                olds = [sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{c:010d}.json") for c in PREDECESSORS[cik]]
+                fj = merge_facts(fj, [o.json() for o in olds if o is not None])
             try:
                 f = extract_company(fj)
                 if f:
@@ -967,7 +999,7 @@ def main():
                 print(f"  error CIK {cik}: {e}", file=sys.stderr)
     else:
         p = download("https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip", CACHE / "companyfacts.zip")
-        missing = []
+        missing, cik_changes = [], []
         with zipfile.ZipFile(p) as z:
             names = set(z.namelist())
             for n, cik in enumerate(by_cik):
@@ -978,11 +1010,25 @@ def main():
                 fj = None
                 try:
                     fj = json.loads(z.read(name))
+                    if cik in PREDECESSORS:
+                        olds = []
+                        for c in PREDECESSORS[cik]:
+                            nm = f"CIK{c:010d}.json"
+                            if nm in names:
+                                olds.append(json.loads(z.read(nm)))
+                            else:
+                                o = sec_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{c:010d}.json")
+                                if o is not None:
+                                    olds.append(o.json())
+                        fj = merge_facts(fj, olds)
+                        print(f"  CIK {cik}: unido con sus predecesoras {PREDECESSORS[cik]} ({len(olds)} encontradas)")
                     f = extract_company(fj)
                     if f:
                         fundamentals[cik] = f
                     else:
                         why[cik] = "sin ingresos/beneficio/flujo anuales " + facts_overview(fj)
+                        if possible_cik_change(fj):
+                            cik_changes.append(cik)
                 except Exception as e:
                     why[cik] = f"error {type(e).__name__}: {e} " + (facts_overview(fj) if fj else "")
                     print(f"  error CIK {cik}: {e}", file=sys.stderr)
@@ -1009,6 +1055,9 @@ def main():
                 print(f"  error CIK {cik}: {e}", file=sys.stderr)
         for cik in missing[args.facts_api_max:]:
             why.setdefault(cik, "no está en el fichero masivo (fuera del tope de la API)")
+        if cik_changes:
+            print("DIAGNÓSTICO solo trimestrales, sin ningún anual (¿CIK nuevo tras cambiar de sede? añadir a PREDECESSORS): "
+                  + ", ".join(f"{by_cik[c][0]['ticker']} ({c})" for c in cik_changes[:20]))
     print(f"  {len(fundamentals)} empresas con fundamentales")
     errs = [w for w in why.values() if w.startswith(("error", "API: error"))]
     print(f"DIAGNÓSTICO errores al procesar: {len(errs)}" + (f" (p. ej. {errs[0][:200]})" if errs else ""))
