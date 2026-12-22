@@ -125,6 +125,10 @@ DURATION = {
     "incomeTax": [(G, "IncomeTaxExpenseBenefit"), (I, "IncomeTaxExpenseContinuingOperations")],
     "netIncome": [(G, "NetIncomeLoss"), (G, "NetIncomeLossAvailableToCommonStockholdersBasic"), (G, "ProfitLoss"),
                   (I, "ProfitLossAttributableToOwnersOfParent"), (I, "ProfitLoss")],
+    "netIncomeCont": [(G, "IncomeLossFromContinuingOperationsAttributableToParent"),
+                      (G, "IncomeLossFromContinuingOperations")],
+    "netIncomeCommon": [(G, "NetIncomeLossAvailableToCommonStockholdersBasic"),
+                        (G, "NetIncomeLossAvailableToCommonStockholdersDiluted")],
     "epsDiluted": [(G, "EarningsPerShareDiluted"), (G, "EarningsPerShareBasicAndDiluted"),
                    (G, "EarningsPerShareBasic"), (I, "DilutedEarningsLossPerShare"), (I, "BasicEarningsLossPerShare")],
     "sharesDiluted": [(G, "WeightedAverageNumberOfDilutedSharesOutstanding"),
@@ -529,31 +533,62 @@ def yahoo_market_caps(tickers, batch=150):
         s = requests.Session()
         s.headers["User-Agent"] = BROWSER_UA
         s.get("https://fc.yahoo.com", timeout=20)
-        crumb = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=20).text.strip()
-        if not crumb or "<" in crumb or len(crumb) > 50:
-            print("  Yahoo: sin crumb, no se contrasta la capitalización", file=sys.stderr)
-            return {}
         syms = {t.replace(".", "-"): t for t in tickers}
+        crumb = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=20).text.strip()
+        if not crumb or "<" in crumb or " " in crumb or len(crumb) > 50:
+            print("  Yahoo: sin crumb; solo la lista de mayores empresas", file=sys.stderr)
+            return _yahoo_largest(syms, out)
         keys = list(syms)
-        for i in range(0, len(keys), batch):
-            part = keys[i:i + batch]
+        parts = [keys[i:i + batch] for i in range(0, len(keys), batch)]
+        # segunda pasada con lotes pequeños para las que faltan (en dic. 2026 se perdió Sandisk)
+        parts.append(None)
+        while parts:
+            part = parts.pop(0)
+            if part is None:
+                left = [k for k in keys if syms[k] not in out]
+                parts = [left[i:i + 40] for i in range(0, len(left), 40)]
+                continue
             for attempt in range(3):
                 try:
                     r = s.get("https://query2.finance.yahoo.com/v7/finance/quote",
                               params={"symbols": ",".join(part), "crumb": crumb,
-                                      "fields": "marketCap,regularMarketPrice,quoteType,currency"}, timeout=30)
+                                      "fields": "marketCap,regularMarketPrice,quoteType,currency,epsTrailingTwelveMonths"},
+                              timeout=30)
                     if r.status_code == 429:
                         time.sleep(5 * (attempt + 1))
                         continue
                     for q in (r.json().get("quoteResponse") or {}).get("result") or []:
                         t = syms.get(q.get("symbol"))
                         if t and q.get("marketCap") and q.get("regularMarketPrice") and q.get("currency") == "USD":
-                            out[t] = {"mc": q["marketCap"], "price": q["regularMarketPrice"]}
+                            out[t] = {"mc": q["marketCap"], "price": q["regularMarketPrice"],
+                                      "eps": q.get("epsTrailingTwelveMonths")}
                     break
                 except Exception:
                     time.sleep(2)
     except Exception as e:
         print(f"  Yahoo capitalización: {e}", file=sys.stderr)
+    return _yahoo_largest({t.replace(".", "-"): t for t in tickers}, out)
+
+
+def _yahoo_largest(syms, out):
+    """Completa con la lista pública «largest_market_cap» de Yahoo (unas 2.300 de EE. UU., sin crumb)."""
+    start, total = 0, 1
+    while start < min(total, 5000):
+        try:
+            r = requests.get("https://query2.finance.yahoo.com/v1/finance/screener/predefined/saved",
+                             params={"scrIds": "largest_market_cap", "count": 250, "start": start},
+                             headers={"User-Agent": BROWSER_UA}, timeout=30)
+            res = r.json()["finance"]["result"][0]
+        except Exception:
+            break
+        total = res.get("total") or 0
+        for q in res.get("quotes") or []:
+            t = syms.get(q.get("symbol"))
+            if t and t not in out and q.get("marketCap") and q.get("regularMarketPrice") and q.get("currency") == "USD":
+                out[t] = {"mc": q["marketCap"], "price": q["regularMarketPrice"], "eps": q.get("epsTrailingTwelveMonths")}
+        if not res.get("quotes"):
+            break
+        start += 250
     return out
 
 
@@ -632,10 +667,33 @@ def summary_metrics(f, px, fxr=None, yq=None):
     dps = _last((a.get("dps") or [])[-1:])
     if divs is None and not f.get("foreignFiler") and dps and mc and price:
         divs = dps * mc / price
+    # PER con el beneficio del accionista ordinario (sin dividendos preferentes: Fannie Mae, Freddie Mac...)
+    # y sin el resultado de negocios vendidos o cerrados (la venta de Depop daba a Etsy un PER de 6,5)
+    ni_pe = ni
+    cont = t.get("netIncomeCont")
+    if cont is not None and ni is not None and abs(cont - ni) > 0.05 * abs(ni):
+        ni_pe = cont
+    nic = g("netIncomeCommon")
+    if nic is not None and ni and 0 < nic <= ni * 1.02:
+        ni_pe = ni_pe - (ni - nic) if ni_pe is not None else None
+    pe, pe_src = _div(mc, ni_pe) if ni_pe and ni_pe > 0 else None, "SEC"
+    # si la capitalización viene de Yahoo (varias clases, ADR), el PER también: el beneficio de la SEC
+    # puede ser solo el de una clase (Blackstone, Interactive Brokers) y no casaría con la capitalización total
+    if mc_src == "Yahoo" and yq and yq.get("eps") and px and px.get("price") and yq["eps"] > 0:
+        pe, pe_src = px["price"] / yq["eps"], "Yahoo"
+    # Datos atrasados: desde 2026 la SEC no da en «companyfacts» los trimestres de muchas eléctricas e
+    # inmobiliarias que presentan cuentas conjuntas con sus filiales (NextEra, Duke, Prologis...).
+    # Si los últimos 12 meses tienen más de 200 días, el PER sale del BPA de Yahoo.
+    stale = None
+    ref = (px or {}).get("date") or dt.date.today().isoformat()
+    if f.get("ttmEnd") and (_d(ref) - _d(f["ttmEnd"])).days > 200:
+        stale = f["ttmEnd"]
+        if yq and yq.get("eps") and f["currency"] == "USD" and px and px.get("price"):
+            pe, pe_src = (px["price"] / yq["eps"] if yq["eps"] > 0 else None), "Yahoo"
     r = lambda x, n=4: round(x, n) if x is not None and math.isfinite(x) else None
     mc_usd = mc * fxr if mc and f["currency"] != "USD" and fxr else mc
     return {
-        "mc": r(mc_usd, 0), "pe": r(_div(mc, ni) if ni and ni > 0 else None, 2),
+        "mc": r(mc_usd, 0), "pe": r(pe, 2), "pes": pe_src, "old": stale,
         "pfcf": r(_div(mc, fcf) if fcf and fcf > 0 else None, 2),
         "evebit": r(_div(ev, op) if op and op > 0 else None, 2),
         "gm": r(_div(g("grossProfit") or ((rev - g("costOfRevenue")) if rev and g("costOfRevenue") else None), rev)),
