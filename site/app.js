@@ -1717,7 +1717,8 @@ async function screener() {
     ? `<label>${l}<select data-f="${k}"><option value="">Todos</option>${sectors.map(s => `<option ${saved[k] === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`
     : `<label>${l}<input data-f="${k}" type="${t}" value="${esc(saved[k] ?? '')}" ${t === 'number' ? 'step="any"' : ''}></label>`).join('')}
     <div><button class="btn ghost" id="clr">Limpiar filtros</button></div></div>
-  <div class="small muted" style="margin-top:.6rem">Ideas: calidad a buen precio = ROCE mín. 15, margen operativo mín. 15, PER máx. 20. Ver qué tienen los grandes inversores = nº inversores mín. 3. Sobrevendidas = RSI máx. 30; sobrecompradas = RSI mín. 70.</div></div>
+  <div class="small muted" style="margin-top:.6rem">Ideas: calidad a buen precio = ROCE mín. 15, margen operativo mín. 15, PER máx. 20. Ver qué tienen los grandes inversores = nº inversores mín. 3. Sobrevendidas = RSI máx. 30; sobrecompradas = RSI mín. 70.</div>
+  <div class="small muted" style="margin-top:.4rem">⚠ junto al ticker: los datos de la SEC de esa empresa están atrasados (le pasa a muchas eléctricas e inmobiliarias que presentan cuentas conjuntas con sus filiales). PER con *: calculado con el beneficio por acción de Yahoo Finance. Antes de decidir, comprueba siempre las cifras en la ficha o en otra fuente.</div></div>
   <div class="card"><div id="cnt" class="small muted"></div><div class="tbl-wrap"><table class="scr"><thead><tr>${COLS.map(([k, l]) => `<th class="sortable" data-k="${k}">${l}</th>`).join('')}</tr></thead><tbody id="sb"></tbody></table></div>
   <div class="pager"><button class="btn ghost" id="prev">Anterior</button><span id="pg" class="small"></span><button class="btn ghost" id="next">Siguiente</button></div></div>`;
   const PER = 100;
@@ -1746,7 +1747,7 @@ async function screener() {
     const pages = Math.max(1, Math.ceil(filtered.length / PER));
     $('#cnt').textContent = nf(0).format(filtered.length) + ' empresas';
     $('#pg').textContent = `Página ${page + 1} de ${pages}`;
-    $('#sb').innerHTML = filtered.slice(page * PER, page * PER + PER).map(r => `<tr class="clickable" data-t="${esc(r.t)}">${COLS.map(([k, , f]) => `<td>${k === 't' ? `<a href="#/c/${encodeURIComponent(r.t)}">${esc(r.t)}</a>` : k === 'n' ? esc(r.n.length > 32 ? r.n.slice(0, 31) + '…' : r.n) : f(r[k])}</td>`).join('')}</tr>`).join('');
+    $('#sb').innerHTML = filtered.slice(page * PER, page * PER + PER).map(r => `<tr class="clickable" data-t="${esc(r.t)}">${COLS.map(([k, , f]) => `<td>${k === 't' ? `<a href="#/c/${encodeURIComponent(r.t)}">${esc(r.t)}</a>${r.old ? ` <span class="bad" title="Datos de la SEC atrasados: los últimos 12 meses llegan solo hasta ${esc(r.old)}. Márgenes, ROCE y flujo de caja pueden no reflejar los últimos trimestres.">⚠</span>` : ''}` : k === 'n' ? esc(r.n.length > 32 ? r.n.slice(0, 31) + '…' : r.n) : k === 'pe' && r.pes === 'Yahoo' && isNum(r.pe) ? `<span title="PER calculado con el beneficio por acción de Yahoo Finance porque los datos de la SEC están atrasados">${f(r.pe)}*</span>` : f(r[k])}</td>`).join('')}</tr>`).join('');
     app.querySelectorAll('th.sortable').forEach(th => th.textContent = COLS.find(c => c[0] === th.dataset.k)[1] + (th.dataset.k === sort[0] ? (sort[1] > 0 ? ' ▲' : ' ▼') : ''));
   };
   app.querySelectorAll('[data-f]').forEach(i => i.addEventListener('input', apply));

@@ -132,9 +132,21 @@ def test_predecessor_merge():
     print("OK predecesoras")
 
 
+def test_pe_common_and_stale():
+    f = bd.extract_company(make_facts())
+    f["ttm"]["netIncomeCommon"] = 10  # beneficio tras dividendos preferentes (24 en total)
+    m = bd.summary_metrics(f, {"price": 50, "date": "2025-12-20"})
+    assert m["pe"] == 50.0 and m["old"] is None, m
+    # datos de la SEC con más de 200 días: PER con el BPA de Yahoo
+    m = bd.summary_metrics(f, {"price": 50, "date": "2026-08-01"}, yq={"mc": 500, "price": 50, "eps": 2.5})
+    assert m["old"] == "2025-09-30" and m["pe"] == 20.0 and m["pes"] == "Yahoo", m
+    print("OK PER ordinario y datos atrasados")
+
+
 if __name__ == "__main__":
     test_extract()
     test_ifrs_currency()
     test_13f_parse()
     test_proxy_and_stale_data()
     test_predecessor_merge()
+    test_pe_common_and_stale()
